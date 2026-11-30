@@ -801,6 +801,17 @@ describe("ChatMarkdown headings", () => {
 });
 
 describe("ChatMarkdown inline code selection", () => {
+  it("links inline code that is only a web address", async () => {
+    setup();
+    await using screen = await renderText(
+      "Open `https://app.localhost:1355/?live=active` then run `curl https://example.com`.",
+    );
+    const link = screen.container.querySelector("a")!;
+    expect(link.getAttribute("href")).toBe("https://app.localhost:1355/?live=active");
+    expect(link.textContent).toContain("app.localhost");
+    expect(screen.container.querySelectorAll("a")).toHaveLength(1);
+  });
+
   it("selects only a word on double-click in inline and fenced code", async () => {
     setup();
     await using screen = await renderText(

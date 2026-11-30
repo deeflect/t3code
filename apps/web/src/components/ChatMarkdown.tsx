@@ -417,6 +417,12 @@ function normalizeMarkdownLinkHrefKey(href: string): string {
     : rewrittenHref;
 }
 
+/** An inline code span that is nothing but a web address, so it can open like a written link. */
+function inlineCodeUrl(codeText: string): string | null {
+  const text = codeText.trim();
+  return /^https?:\/\/\S+$/.test(text) && URL.canParse(text) ? text : null;
+}
+
 /** A component per element, with the hast node it renders, as react-markdown typed them. */
 type MarkdownComponents = {
   [Tag in keyof React.JSX.IntrinsicElements]?: React.ComponentType<
@@ -1621,6 +1627,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const { cwd, imageBaseDir, inlineCodeFileLinkMetaByText, fileLinkChip } = use(
       ChatMarkdownRendererContext,
     );
+    const inLink = use(MarkdownLinkContext);
     if (node?.properties?.dataInlineCode != null) {
       const codeText = nodeToPlainText(children);
       const fileLinkMeta =
@@ -1631,6 +1638,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
           fileLinkMeta,
           `\`${codeText}\``,
           inlineCodeFilePathCandidate(codeText) ?? codeText.trim(),
+        );
+      }
+      const url = inLink ? null : inlineCodeUrl(codeText);
+      if (url) {
+        const Anchor: MarkdownComponents["a"] = CHAT_MARKDOWN_COMPONENTS.a;
+        return (
+          <Anchor node={node} href={url}>
+            <code {...props} className={className}>
+              {children}
+            </code>
+          </Anchor>
         );
       }
       return (
@@ -2008,6 +2026,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
           return (
+            inlineCodeUrl(codeText) !== null ||
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
               resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd)) != null
           );

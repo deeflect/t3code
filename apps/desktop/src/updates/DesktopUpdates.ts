@@ -358,6 +358,10 @@ function getAutoUpdateDisabledReason(args: {
   if (args.policy.mode === "off") {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }
+  const localAutoUpdateEnabled = false as boolean;
+  if (!localAutoUpdateEnabled) {
+    return "Automatic updates are disabled in this local build.";
+  }
   if (!args.hasUpdateFeedConfig) {
     return "Automatic updates are not available because no update feed is configured.";
   }

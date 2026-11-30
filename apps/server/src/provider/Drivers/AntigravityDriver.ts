@@ -39,6 +39,10 @@ import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
+  readAntigravityStatuslineLimits,
+  readAntigravityUsageCommand,
+} from "./antigravityUsageLimits.ts";
+import {
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
@@ -571,9 +575,41 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    // Each read launches agy, so the snapshot refreshes share one for two minutes.
+    const liveUsageLimits = yield* installation
+      .resolve(settings.binaryPath, processEnvironment)
+      .pipe(
+        Effect.flatMap((executable) =>
+          readAntigravityUsageCommand(executable.executablePath, processEnvironment),
+        ),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.orElseSucceed(() => undefined),
+        Effect.cachedWithTTL("2 minutes"),
+      );
+    const usageLimits = liveUsageLimits.pipe(
+      Effect.filterOrElse(
+        (live) => live !== undefined,
+        () =>
+          readAntigravityStatuslineLimits(userHome).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+      ),
+    );
+
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
-      stampIdentity: classifyModels,
+      stampIdentity: Effect.fn("AntigravityDriver.stampIdentity")(function* (draft) {
+        const snapshot = yield* classifyModels(draft);
+        if (
+          !snapshot.enabled ||
+          auth.authMethod !== "oauth-personal" ||
+          snapshot.auth.status === "unauthenticated"
+        )
+          return snapshot;
+        const limits = yield* usageLimits;
+        return limits ? { ...snapshot, usageLimits: limits } : snapshot;
+      }),
       probe,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),

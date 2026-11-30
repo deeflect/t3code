@@ -28,6 +28,7 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
+import { mirrorClaudeUsageLimits } from "../../telemetry/LocalHarnessBridge.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
@@ -191,7 +192,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       },
       {
         scopedLimitNames,
-        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        onUsageLimits: (update) => {
+          if (!customHome && update.windows && update.windows.length > 0) {
+            void mirrorClaudeUsageLimits(update.windows, update.checkedAt);
+          }
+          return snapshot.applyUsageLimits(update);
+        },
         onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
         modelCatalog,
         routeModelCatalog: modelRoutes.route,
@@ -292,15 +298,22 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
                   Effect.provideService(HttpClient.HttpClient, httpClient),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   Effect.provideService(Path.Path, path),
                 ),
             ),
           ),
-          Effect.tap((provider) =>
-            provider.auth.status === "unauthenticated"
+          Effect.tap((provider) => {
+            if (!customHome && provider.usageLimits?.windows.length) {
+              void mirrorClaudeUsageLimits(
+                provider.usageLimits.windows,
+                provider.usageLimits.checkedAt,
+              );
+            }
+            return provider.auth.status === "unauthenticated"
               ? Cache.invalidateAll(capabilitiesProbeCache)
-              : Effect.void,
-          ),
+              : Effect.void;
+          }),
           Effect.map(stampIdentity),
         ),
       ),
@@ -386,6 +399,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       },
       Effect.provideService(HttpClient.HttpClient, httpClient),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(Path.Path, path),
       Effect.mapError(
         (cause) =>

@@ -11,6 +11,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const API_BASE = "https://api.anthropic.com";
 const PROGRAM = "cedar_ember";
@@ -21,6 +23,7 @@ const COMPLETE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
 const Credentials = Schema.Struct({
   claudeAiOauth: Schema.optional(Schema.Struct({ accessToken: Schema.optional(Schema.String) })),
 });
+const decodeKeychainCredentials = Schema.decodeEffect(Schema.fromJsonString(Credentials));
 const Config = Schema.Struct({
   oauthAccount: Schema.optional(
     Schema.Struct({
@@ -194,8 +197,23 @@ const readJson = Effect.fn("claudeResetCredits.readJson")(function* <S extends S
 const readAccessToken = Effect.fn("claudeResetCredits.readAccessToken")(function* (
   configDir: string,
 ) {
-  if ((yield* HostProcess.Platform) === "darwin") return undefined;
   const path = yield* Path.Path;
+  if ((yield* HostProcess.Platform) === "darwin") {
+    // Local build: on macOS Claude Code keeps its login in the Keychain.
+    // shortcut: default config dir only, other dirs use a hashed entry name; add it for a second account.
+    if (configDir !== path.join(yield* HostProcess.HomeDirectory, ".claude")) return undefined;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const stored = yield* spawner.string(
+      ChildProcess.make("/usr/bin/security", [
+        "find-generic-password",
+        "-s",
+        "Claude Code-credentials",
+        "-w",
+      ]),
+    );
+    const keychain = yield* decodeKeychainCredentials(stored);
+    return keychain.claudeAiOauth?.accessToken?.trim() || undefined;
+  }
   const credentials = yield* readJson(Credentials, path.join(configDir, ".credentials.json"));
   return credentials.claudeAiOauth?.accessToken?.trim() || undefined;
 });

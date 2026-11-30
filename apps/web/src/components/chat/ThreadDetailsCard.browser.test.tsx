@@ -29,6 +29,9 @@ const placement = { x: 908, y: 0, right: 12, width: 280, height: 400 } as const;
 
 function setup() {
   useRightPanelStore.setState({ threadPanelVisibilityByThreadKey: {} });
+  // The card starts closed; these tests exercise an inline card the user opened.
+  for (const ref of [threadA, threadB])
+    useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true);
   const anchor = document.createElement("div");
   document.body.append(anchor);
   return {

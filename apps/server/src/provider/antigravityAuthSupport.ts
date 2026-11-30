@@ -254,13 +254,18 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
   }
 }
 
+const antigravityUserConfigDirectories = [["skills"], ["config", "plugins"]] as const;
+
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
+  ["config", "AGENTS.md"],
+  ["config", "hooks.json"],
+  ["config", "mcp_config.json"],
   ["config", "skills.json"],
 ] as const;
 
-/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials; link global skills, plugins, rules, hooks, and MCP config from ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -275,6 +280,14 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
+    ...antigravityUserConfigDirectories.map(
+      (segments) =>
+        [
+          path.join(input.profileDirectory, ...segments),
+          path.join(userGemini, ...segments),
+          directoryType,
+        ] as const,
+    ),
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
     ...(input.platform === "win32"
       ? []
@@ -300,11 +313,21 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       const existing = yield* fs.readLink(link).pipe(
         Effect.map((value): string | undefined => path.resolve(path.dirname(link), value)),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-        // An empty folder is the harness's placeholder from a launch without the link.
-        // rmdir refuses a non-empty folder, so content added meanwhile is never deleted.
+        // An empty folder or 0-byte file is the harness's placeholder from a launch without the link.
+        // Non-empty files or folders are never deleted.
         Effect.catch((error) =>
           Effect.tryPromise({
-            try: () => NodeFSP.rmdir(link),
+            try: async () => {
+              if (type === "file") {
+                const stat = await NodeFSP.lstat(link);
+                if (stat.isFile() && stat.size === 0) {
+                  await NodeFSP.unlink(link);
+                  return;
+                }
+                throw error;
+              }
+              await NodeFSP.rmdir(link);
+            },
             catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
           }).pipe(
             Effect.as(undefined),

@@ -339,6 +339,7 @@ import {
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
+import { ThreadStatusPill } from "./chat/ThreadStatusPill";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -3521,6 +3522,25 @@ export default function ChatView(props: ChatViewProps) {
     <PanelLayoutControls
       {...panelToggleControlProps}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      leading={
+        activeThread ? (
+          <ThreadStatusPill
+            usage={{
+              providerInstanceId: activeProviderInstanceId,
+              model: activeUsageModel,
+              providers: providerStatuses,
+              sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
+              contextWindow: activeContextWindow,
+            }}
+            cacheExpiresAt={
+              activeThreadLiveTokenUsage?.promptCacheTtlMs
+                ? Date.parse(activeThreadLiveTokenUsage.updatedAt) +
+                  activeThreadLiveTokenUsage.promptCacheTtlMs
+                : null
+            }
+          />
+        ) : null
+      }
     />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
@@ -3922,6 +3942,8 @@ export default function ChatView(props: ChatViewProps) {
                                     : composerBannerItems
                                 }
                                 resumeCompactionTokens={resumeCompactionTokens}
+                                contextUsedTokens={activeContextWindow?.usedTokens ?? null}
+                                contextUsedPercentage={activeContextWindow?.usedPercentage ?? null}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}

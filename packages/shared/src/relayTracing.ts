@@ -163,12 +163,15 @@ function gatedTracer(delegate: Tracer.Tracer, isEnabled: () => boolean): Tracer.
   });
 }
 
+const LOCAL_RELAY_TRACING_ENABLED = false as boolean;
+
 export function layer(
   config: RelayClientTracingConfig | null,
   resource: RelayClientTracingResource,
   options?: { readonly isEnabled?: () => boolean },
 ): Layer.Layer<never, never, HttpClient.HttpClient> {
-  if (config === null) {
+  // Local build: never export spans to remote Axiom/relay OTLP ingest.
+  if (!LOCAL_RELAY_TRACING_ENABLED || config === null) {
     return Layer.succeed(RelayClientTracer, Option.none());
   }
 

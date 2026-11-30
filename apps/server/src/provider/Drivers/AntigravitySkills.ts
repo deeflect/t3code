@@ -257,12 +257,11 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const [configSkills, cliSkills] = antigravityUserSkillDirectories(
-    path,
-    path.join(input.userHome, ".gemini"),
-  );
+  const userGemini = path.join(input.userHome, ".gemini");
+  const [configSkills, cliSkills] = antigravityUserSkillDirectories(path, userGemini);
   const roots = [
     { directory: configSkills, scope: "user" },
+    { directory: path.join(userGemini, "skills"), scope: "user" },
     { directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" },
     { directory: cliSkills, scope: "user" },
     { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },
