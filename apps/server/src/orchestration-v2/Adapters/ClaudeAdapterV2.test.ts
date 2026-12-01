@@ -6851,6 +6851,74 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // A Stop hook that rejects the stop resumes the turn after Claude's answer, so the answer
+  // would otherwise fold away as progress of the shorter reply that follows it.
+  it.effect("keeps a reply Claude ended its turn on as an answer when the turn resumes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-stop-hook-resume"),
+          text: "Fix it.",
+          attachments: [],
+        }),
+      );
+      const stream = (event: unknown) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event,
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "stream-frame",
+          }),
+        );
+      const reply = (uuid: string, text: string, stopReason: string) =>
+        Effect.gen(function* () {
+          yield* stream({ type: "message_start", message: { id: `msg_${uuid}` } });
+          yield* harness.offerAndWait(makeAssistantTextFrame({ uuid, text }));
+          yield* stream({ type: "message_delta", delta: { stop_reason: stopReason }, usage: {} });
+        });
+      yield* reply("00000000-0000-4000-8000-000000002601", "Checking.", "tool_use");
+      yield* reply("00000000-0000-4000-8000-000000002602", "Full answer.", "end_turn");
+      yield* reply("00000000-0000-4000-8000-000000002603", "Checked again.", "end_turn");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000002604", result: "" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const phaseOf = (text: string) => {
+        const item = harness.events.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" &&
+            event.turnItem.text === text,
+        );
+        return item?.type === "turn_item.updated" && item.turnItem.type === "assistant_message"
+          ? (item.turnItem.phase ?? null)
+          : "missing";
+      };
+      assert.deepEqual(["Checking.", "Full answer.", "Checked again."].map(phaseOf), [
+        null,
+        "final_answer",
+        null,
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps both result-only replies of a steered turn", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

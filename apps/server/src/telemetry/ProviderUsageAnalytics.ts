@@ -26,6 +26,7 @@ import {
 } from "@t3tools/shared/model";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
+import { appendLocalTelemetryEvent } from "./LocalHarnessBridge.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 
 // Bump when a field changes meaning, so reports can split old and new rows.
@@ -414,6 +415,21 @@ export const layer = Layer.effect(
       ),
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
         ledger.add(report);
+        // Local trace only: ids and timings that must never ride the analytics event.
+        const turn = report.providerTurn;
+        void appendLocalTelemetryEvent("provider.turn.trace", {
+          driver: report.driver,
+          providerTurnId: turn.id,
+          providerThreadId: turn.providerThreadId,
+          runAttemptId: turn.runAttemptId,
+          ordinal: turn.ordinal,
+          status: turn.status,
+          model: turn.model ?? null,
+          startedAt: turn.startedAt === null ? null : DateTime.formatIso(turn.startedAt),
+          completedAt: turn.completedAt === null ? null : DateTime.formatIso(turn.completedAt),
+          tokenUsage: turn.tokenUsage ?? null,
+          turnTokenUsage: turn.turnTokenUsage ?? null,
+        });
         yield* analytics.record(
           "provider.turn.completed",
           providerTurnProperties(report, yield* labeler),

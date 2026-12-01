@@ -415,6 +415,7 @@ export interface ChatComposerProps {
   resumeCompactionTokens: number | null;
   contextUsedTokens: number | null;
   contextUsedPercentage: number | null;
+  contextMaxTokens: number | null;
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
   onUsageLimitsCommand?: (() => void) | undefined;
@@ -2522,20 +2523,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setPrompt(savedValue);
   };
   const saveCitationDraftToPromptStable = useStableCallback(saveCitationDraftToPrompt);
+  const canCompactThreadContext =
+    readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+    !compactDisabled &&
+    !noProviderAvailable &&
+    activePendingApproval === null &&
+    pendingUserInputs.length === 0 &&
+    phase !== "running" &&
+    !isSendBusy &&
+    Boolean(activeThreadId);
   const compactThreadContext = () => {
-    if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
-      compactDisabled ||
-      noProviderAvailable ||
-      activePendingApproval !== null ||
-      pendingUserInputs.length > 0 ||
-      phase === "running" ||
-      isSendBusy ||
-      !activeThreadId
-    ) {
-      return;
-    }
-    onCompactContext();
+    if (canCompactThreadContext) onCompactContext();
   };
   const compactThreadContextStable = useStableCallback(compactThreadContext);
   const expandMobileComposer = () => {
@@ -4147,6 +4145,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       <ComposerContextUsage
                         usedTokens={props.contextUsedTokens}
                         usedPercentage={props.contextUsedPercentage}
+                        maxTokens={props.contextMaxTokens}
+                        onCompact={canCompactThreadContext ? compactThreadContextStable : null}
                       />
                     ) : null}
                     {speechInput.available ? (

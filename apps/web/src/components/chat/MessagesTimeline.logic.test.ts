@@ -3541,6 +3541,29 @@ describe("v2 run and attempt history", () => {
         supportsConversationRollback: false,
       });
 
+    it("keeps a long reply that a much shorter closing note follows", () => {
+      const reply = (id: string, second: number, text: string): TimelineEntry => {
+        const entry = assistantEntry(id, nextAttempt, second);
+        return entry.kind === "message" ? { ...entry, message: { ...entry.message, text } } : entry;
+      };
+      const rowsWith = (answerLength: number) =>
+        deriveMessagesTimelineRows({
+          toolCallVisibility: "showAll",
+          timelineEntries: [
+            reply("progress-entry", 3, "Checking the build."),
+            reply("answer-entry", 5, "a".repeat(answerLength)),
+            reply("closing-entry", 14, "b".repeat(400)),
+          ],
+          latestRun: { runId, status: "completed", startedAt: at(0), completedAt: at(14) },
+          isWorking: false,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+        });
+      expect(rowsWith(900).some((row) => row.id === "answer-entry")).toBe(true);
+      expect(rowsWith(900).some((row) => row.id === "progress-entry")).toBe(false);
+      expect(rowsWith(700).some((row) => row.id === "answer-entry")).toBe(false);
+    });
+
     it.each([
       ["final_answer", 4, true],
       ["final_answer", 11, true],

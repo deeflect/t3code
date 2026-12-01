@@ -339,7 +339,7 @@ import {
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
-import { ThreadStatusPill } from "./chat/ThreadStatusPill";
+import { resolveThreadPromptCache, ThreadStatusPill } from "./chat/ThreadStatusPill";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -3532,12 +3532,11 @@ export default function ChatView(props: ChatViewProps) {
               sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
               contextWindow: activeContextWindow,
             }}
-            cacheExpiresAt={
-              activeThreadLiveTokenUsage?.promptCacheTtlMs
-                ? Date.parse(activeThreadLiveTokenUsage.updatedAt) +
-                  activeThreadLiveTokenUsage.promptCacheTtlMs
-                : null
-            }
+            cache={resolveThreadPromptCache({
+              driver: selectedProvider,
+              updatedAt: activeThreadLiveTokenUsage?.updatedAt,
+              promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
+            })}
           />
         ) : null
       }
@@ -3944,6 +3943,7 @@ export default function ChatView(props: ChatViewProps) {
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 contextUsedTokens={activeContextWindow?.usedTokens ?? null}
                                 contextUsedPercentage={activeContextWindow?.usedPercentage ?? null}
+                                contextMaxTokens={activeContextWindow?.maxTokens ?? null}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
                                 sideChatAvailable={sideChat.available}

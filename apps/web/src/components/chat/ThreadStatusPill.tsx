@@ -9,7 +9,7 @@ import { useNowSecond } from "../../hooks/useNowSecond";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { UsageRing } from "./ComposerContextUsage";
+import { UsageBar, UsageRing, type UsageTone } from "./ComposerContextUsage";
 import type { ThreadDetailsUsageInput } from "./ThreadDetailsUsage";
 import {
   nextPoolReset,
@@ -21,20 +21,65 @@ function toneClass(left: number) {
   return left <= 10 ? "text-error-foreground" : left <= 20 ? "text-warning-foreground" : null;
 }
 
-/** Counts the prompt cache down each second; a separate component so only it re-renders. */
-function CacheWarmth({ expiresAt }: { readonly expiresAt: number }) {
+function barTone(left: number): UsageTone {
+  return left <= 10 ? "error" : left <= 20 ? "warning" : null;
+}
+
+/** Exact when the provider reports a cache lifetime; otherwise idle thresholds measured from local traces. */
+export type ThreadPromptCache =
+  | { readonly kind: "exact"; readonly expiresAt: number }
+  | {
+      readonly kind: "estimated";
+      readonly lastUsedAt: number;
+      readonly fadingAfterMs: number;
+      readonly coldAfterMs: number;
+    };
+
+// Idle gaps after which cached reads fell below ~85% and ~25% of requests in local session traces.
+const ESTIMATED_CACHE_BY_DRIVER: Readonly<
+  Record<string, { readonly fadingAfterMs: number; readonly coldAfterMs: number }>
+> = {
+  codex: { fadingAfterMs: 10 * 60_000, coldAfterMs: 90 * 60_000 },
+  antigravity: { fadingAfterMs: 5 * 60_000, coldAfterMs: 60 * 60_000 },
+};
+
+export function resolveThreadPromptCache(input: {
+  readonly driver: string | null | undefined;
+  readonly updatedAt: string | undefined;
+  readonly promptCacheTtlMs: number | undefined;
+}): ThreadPromptCache | null {
+  if (input.updatedAt === undefined) return null;
+  const lastUsedAt = Date.parse(input.updatedAt);
+  if (input.promptCacheTtlMs)
+    return { kind: "exact", expiresAt: lastUsedAt + input.promptCacheTtlMs };
+  const estimate = input.driver ? ESTIMATED_CACHE_BY_DRIVER[input.driver] : undefined;
+  return estimate ? { kind: "estimated", lastUsedAt, ...estimate } : null;
+}
+
+function ColdCache({ spelledOut }: { readonly spelledOut: boolean }) {
+  const gt = useGT();
+  return (
+    <span
+      className="flex items-center gap-1.5"
+      aria-label={gt("Cold", { $context: "the prompt cache has expired" })}
+    >
+      <SnowflakeIcon aria-hidden="true" className="size-3.5 text-muted-foreground/70" />
+      {spelledOut ? gt("Expired", { $context: "the prompt cache has expired" }) : null}
+    </span>
+  );
+}
+
+/** Counts an exact prompt cache down each second; a separate component so only it re-renders. */
+function ExactCacheWarmth({
+  expiresAt,
+  spelledOut,
+}: {
+  readonly expiresAt: number;
+  readonly spelledOut: boolean;
+}) {
   const gt = useGT();
   const seconds = Math.floor((expiresAt - useNowSecond()) / 1_000);
-  if (seconds <= 0) {
-    return (
-      <span
-        className="flex items-center"
-        aria-label={gt("Cold", { $context: "the prompt cache has expired" })}
-      >
-        <SnowflakeIcon aria-hidden="true" className="size-3.5 text-muted-foreground/70" />
-      </span>
-    );
-  }
+  if (seconds <= 0) return <ColdCache spelledOut={spelledOut} />;
   const minutes = Math.floor(seconds / 60);
   return (
     <span
@@ -49,13 +94,47 @@ function CacheWarmth({ expiresAt }: { readonly expiresAt: number }) {
   );
 }
 
+function CacheWarmth({
+  cache,
+  now,
+  spelledOut = false,
+}: {
+  readonly cache: ThreadPromptCache;
+  readonly now: number;
+  readonly spelledOut?: boolean;
+}) {
+  const gt = useGT();
+  if (cache.kind === "exact") {
+    return <ExactCacheWarmth expiresAt={cache.expiresAt} spelledOut={spelledOut} />;
+  }
+  const idle = now - cache.lastUsedAt;
+  if (idle >= cache.coldAfterMs) return <ColdCache spelledOut={spelledOut} />;
+  const fading = idle >= cache.fadingAfterMs;
+  const label = fading
+    ? gt("Fading", { $context: "the prompt cache may have partly expired" })
+    : gt("Warm", { $context: "the prompt cache is still valid" });
+  return (
+    <span className="flex items-center gap-1.5" aria-label={label}>
+      <FlameIcon
+        aria-hidden="true"
+        className={cn("size-3.5", fading ? "text-warning" : "text-success")}
+      />
+      {spelledOut
+        ? fading
+          ? gt("Likely fading", { $context: "estimated prompt cache state" })
+          : gt("Likely warm", { $context: "estimated prompt cache state" })
+        : null}
+    </span>
+  );
+}
+
 /** The thread's prompt cache and tightest usage limit in the title bar; opens every limit, its reset, and the context window. */
 export function ThreadStatusPill({
   usage,
-  cacheExpiresAt,
+  cache,
 }: {
   readonly usage: ThreadDetailsUsageInput;
-  readonly cacheExpiresAt: number | null;
+  readonly cache: ThreadPromptCache | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -95,7 +174,7 @@ export function ThreadStatusPill({
     null,
   );
   const context = usage.contextWindow;
-  if (cacheExpiresAt === null && tightest === null) return null;
+  if (cache === null && tightest === null) return null;
 
   return (
     <Popover>
@@ -108,8 +187,8 @@ export function ThreadStatusPill({
           />
         }
       >
-        {cacheExpiresAt !== null ? <CacheWarmth expiresAt={cacheExpiresAt} /> : null}
-        {cacheExpiresAt !== null && tightest ? (
+        {cache !== null ? <CacheWarmth cache={cache} now={now} /> : null}
+        {cache !== null && tightest ? (
           <span aria-hidden="true" className="h-3 w-px bg-border" />
         ) : null}
         {tightest ? (
@@ -119,44 +198,66 @@ export function ThreadStatusPill({
           </span>
         ) : null}
       </PopoverTrigger>
-      <PopoverPopup side="bottom" align="end" sideOffset={8}>
-        <div className="flex min-w-60 flex-col gap-2.5 text-xs">
+      <PopoverPopup side="bottom" align="end" sideOffset={8} initialFocus={false}>
+        <div className="flex w-72 flex-col gap-3 text-xs">
           {limits.map((limit) => (
-            <div key={limit.key} className="flex items-center gap-2">
-              <UsageRing value={limit.left} className={toneClass(limit.left)} />
-              <span className="min-w-0 truncate text-foreground">{limit.label}</span>
-              <span className="ms-auto shrink-0 ps-4 tabular-nums text-muted-foreground">
-                {limit.resetsAt !== null && limit.resetsAt > now
-                  ? gt("{left}% left · resets in {duration}", {
-                      left: limit.left,
+            <div key={limit.key} className="flex flex-col gap-1.5">
+              <div className="flex items-baseline gap-2">
+                <span className="min-w-0 truncate font-medium text-foreground">{limit.label}</span>
+                {limit.resetsAt !== null && limit.resetsAt > now ? (
+                  <span className="shrink-0 text-muted-foreground">
+                    {gt("resets in {duration}", {
                       duration: formatDuration(limit.resetsAt - now, m),
-                    })
-                  : gt("{left}% left", { left: limit.left })}
-              </span>
+                    })}
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    "ms-auto shrink-0 tabular-nums text-foreground",
+                    toneClass(limit.left),
+                  )}
+                >
+                  {gt("{left}% left", { left: limit.left })}
+                </span>
+              </div>
+              <UsageBar value={limit.left} tone={barTone(limit.left)} />
             </div>
           ))}
+          {limits.length > 0 && (context || cache !== null) ? (
+            <span aria-hidden="true" className="h-px bg-border/60" />
+          ) : null}
           {context ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-baseline gap-2">
+                <span className="font-medium text-foreground">
+                  {gt("Context", { $context: "context window row label" })}
+                </span>
+                <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">
+                  {context.maxTokens != null && context.maxTokens > 0
+                    ? `${formatContextWindowTokens(context.usedTokens)} / ${formatContextWindowTokens(context.maxTokens)}`
+                    : formatContextWindowTokens(context.usedTokens)}
+                </span>
+              </div>
+              {context.usedPercentage != null ? (
+                <UsageBar
+                  value={context.usedPercentage}
+                  tone={barTone(100 - context.usedPercentage)}
+                />
+              ) : null}
+            </div>
+          ) : null}
+          {cache !== null ? (
             <div className="flex items-center gap-2">
-              <UsageRing value={context.usedPercentage ?? 0} />
-              <span className="text-foreground">
-                {gt("Context", { $context: "context window row label" })}
-              </span>
-              <span className="ms-auto shrink-0 ps-4 tabular-nums text-muted-foreground">
-                {context.maxTokens != null && context.maxTokens > 0
-                  ? `${formatContextWindowTokens(context.usedTokens)} / ${formatContextWindowTokens(context.maxTokens)}`
-                  : formatContextWindowTokens(context.usedTokens)}
+              <span className="font-medium text-foreground">{gt("Prompt cache")}</span>
+              <span className="ms-auto shrink-0 text-muted-foreground">
+                <CacheWarmth cache={cache} now={now} spelledOut />
               </span>
             </div>
           ) : null}
-          {cacheExpiresAt !== null ? (
-            <div className="flex items-center gap-2">
-              <span className="text-foreground">{gt("Prompt cache")}</span>
-              <span className="ms-auto shrink-0 ps-4 text-muted-foreground">
-                <CacheWarmth expiresAt={cacheExpiresAt} />
-              </span>
-            </div>
-          ) : null}
-          <Link to="/usage" className="text-muted-foreground hover:text-foreground">
+          <Link
+            to="/usage"
+            className="self-start rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
             {gt("Open usage")}
           </Link>
         </div>

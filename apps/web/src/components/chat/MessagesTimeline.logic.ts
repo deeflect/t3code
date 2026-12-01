@@ -779,11 +779,34 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
+// A hook that rejects the stop makes the agent close with a short note after its real answer.
+// Harnesses that report no phase leave only length to tell that answer from a progress line.
+const LONG_REPLY_MIN_LENGTH = 600;
+
 // Only an explicit final phase proves a reply cut short by steering was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
+  const closingLengthByRunId = new Map<string, number>();
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "assistant" && entry.message.runId) {
+      closingLengthByRunId.set(entry.message.runId, entry.message.text.length);
+    }
+  }
+  for (const entry of timelineEntries) {
+    if (
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      entry.message.runId &&
+      !entry.message.streaming &&
+      entry.projectedItem?.item.type === "assistant_message" &&
+      entry.projectedItem.item.phase === undefined &&
+      entry.message.text.length >= LONG_REPLY_MIN_LENGTH &&
+      entry.message.text.length >= 2 * (closingLengthByRunId.get(entry.message.runId) ?? Infinity)
+    )
+      replyEntryIds.add(entry.id);
+  }
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
   for (const entry of timelineEntries) {
     if (
