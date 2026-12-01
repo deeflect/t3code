@@ -3534,7 +3534,7 @@ export default function ChatView(props: ChatViewProps) {
             }}
             cache={resolveThreadPromptCache({
               driver: selectedProvider,
-              updatedAt: activeThreadLiveTokenUsage?.updatedAt,
+              updatedAt: activeThreadLiveTokenUsage?.updatedAt ?? activeContextWindow?.updatedAt,
               promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
             })}
           />

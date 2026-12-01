@@ -11,7 +11,7 @@ it("prefers the lifetime a provider reports over an estimate", () => {
   ).toEqual({ kind: "exact", expiresAt: lastUsedAt + 300_000 });
 });
 
-it("estimates only for drivers with measured thresholds", () => {
+it("estimates for drivers with cache thresholds and skips unknown ones", () => {
   expect(
     resolveThreadPromptCache({ driver: "antigravity", updatedAt, promptCacheTtlMs: undefined }),
   ).toEqual({
@@ -22,6 +22,22 @@ it("estimates only for drivers with measured thresholds", () => {
   });
   expect(
     resolveThreadPromptCache({ driver: "grok", updatedAt, promptCacheTtlMs: undefined }),
+  ).toEqual({
+    kind: "estimated",
+    lastUsedAt,
+    fadingAfterMs: 5 * 60_000,
+    coldAfterMs: 60 * 60_000,
+  });
+  expect(
+    resolveThreadPromptCache({ driver: "opencode", updatedAt, promptCacheTtlMs: undefined }),
+  ).toEqual({
+    kind: "estimated",
+    lastUsedAt,
+    fadingAfterMs: 10 * 60_000,
+    coldAfterMs: 60 * 60_000,
+  });
+  expect(
+    resolveThreadPromptCache({ driver: "unknown", updatedAt, promptCacheTtlMs: undefined }),
   ).toBeNull();
   expect(
     resolveThreadPromptCache({

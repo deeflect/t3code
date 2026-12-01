@@ -4,7 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type {
+  OrchestrationV2TurnItem,
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 interface HerdtrudeWindow {
@@ -59,6 +63,130 @@ export async function appendLocalTelemetryEvent(
   } catch {
     // Best-effort local log; never fail a server turn.
   }
+}
+
+export type LocalTraceToolItem = Extract<
+  OrchestrationV2TurnItem,
+  {
+    readonly type:
+      | "command_execution"
+      | "file_change"
+      | "file_search"
+      | "web_search"
+      | "dynamic_tool";
+  }
+>;
+
+export function isLocalTraceToolItem(item: OrchestrationV2TurnItem): item is LocalTraceToolItem {
+  return (
+    item.type === "command_execution" ||
+    item.type === "file_change" ||
+    item.type === "file_search" ||
+    item.type === "web_search" ||
+    item.type === "dynamic_tool"
+  );
+}
+
+function byteSizeOf(value: unknown): number {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === "string") return Buffer.byteLength(value, "utf8");
+  try {
+    return Buffer.byteLength(JSON.stringify(value), "utf8");
+  } catch {
+    return 0;
+  }
+}
+
+/** Local-only tool-call metadata (with ids and timings) for herdr-trace; never sent to analytics. */
+export function appendLocalToolTrace(
+  driver: string,
+  item: LocalTraceToolItem,
+  filePath?: string | null,
+): Promise<void> {
+  const toolName =
+    item.type === "dynamic_tool" ? (item.toolName ?? item.title ?? "dynamic_tool") : item.type;
+  const isError =
+    item.status === "failed" ||
+    (item.type === "command_execution" &&
+      (item.outputIndicatesFailure === true ||
+        (item.exitCode !== undefined && item.exitCode !== 0)));
+  const argBytes =
+    item.type === "command_execution"
+      ? byteSizeOf(item.input)
+      : item.type === "file_change"
+        ? byteSizeOf(item.fileName) + byteSizeOf(item.newStr)
+        : item.type === "file_search"
+          ? byteSizeOf(item.pattern)
+          : item.type === "web_search"
+            ? byteSizeOf(item.patterns)
+            : byteSizeOf(item.input);
+  const resultBytes =
+    item.type === "command_execution"
+      ? byteSizeOf(item.output)
+      : item.type === "file_change"
+        ? byteSizeOf(item.diffStr)
+        : item.type === "file_search"
+          ? byteSizeOf(item.results)
+          : item.type === "web_search"
+            ? byteSizeOf(item.results)
+            : byteSizeOf(item.output);
+  const durationMs =
+    item.startedAt !== null && item.completedAt !== null
+      ? Math.max(
+          0,
+          DateTime.toEpochMillis(item.completedAt) - DateTime.toEpochMillis(item.startedAt),
+        )
+      : null;
+  return appendLocalTelemetryEvent(
+    "provider.tool.trace",
+    {
+      driver,
+      threadId: item.threadId,
+      providerThreadId: item.providerThreadId,
+      providerTurnId: item.providerTurnId,
+      runId: item.runId,
+      itemId: item.id,
+      toolType: item.type,
+      toolName,
+      status: item.status,
+      isError,
+      startedAt: item.startedAt === null ? null : DateTime.formatIso(item.startedAt),
+      completedAt: item.completedAt === null ? null : DateTime.formatIso(item.completedAt),
+      durationMs,
+      argBytes,
+      resultBytes,
+    },
+    filePath,
+  );
+}
+
+/** Local-only provider usage limits snapshot for herdr-trace across every driver; never sent to analytics. */
+export function appendLocalUsageLimitsTrace(
+  driver: string,
+  instanceId: string,
+  usageLimits: ServerProviderUsageLimits,
+  filePath?: string | null,
+): Promise<void> {
+  const windows = usageLimits.windows
+    .filter((window) => Number.isFinite(window.usedPercent))
+    .map((window) => ({
+      id: window.id,
+      label: window.label,
+      usedPercent: window.usedPercent,
+      leftPercent: Math.max(0, Math.min(100, Math.round((100 - window.usedPercent) * 100) / 100)),
+      resetsAt: window.resetsAt ?? null,
+    }));
+  if (windows.length === 0) return Promise.resolve();
+  return appendLocalTelemetryEvent(
+    "provider.usage_limits.trace",
+    {
+      driver,
+      instanceId,
+      checkedAt: usageLimits.checkedAt,
+      windows,
+    },
+    filePath,
+  );
 }
 
 function mapClaudeWindowLabel(window: ServerProviderUsageWindow): string | null {

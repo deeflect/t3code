@@ -19,6 +19,7 @@ const XAiPromptCompleteNotification = Schema.Struct({
   promptId: Schema.optional(Schema.String),
   stopReason: Schema.optional(Schema.String),
   agentResult: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  usage: Schema.optional(Schema.Unknown),
 });
 
 type XAiPromptCompleteNotification = typeof XAiPromptCompleteNotification.Type;
@@ -32,6 +33,7 @@ const XAiSessionUpdateNotification = Schema.Struct({
     stop_reason: Schema.optional(Schema.String),
     stopReason: Schema.optional(Schema.String),
     agent_result: Schema.optional(Schema.NullOr(Schema.Unknown)),
+    usage: Schema.optional(Schema.Unknown),
     child_session_id: Schema.optional(Schema.String),
     status: Schema.optional(Schema.String),
     output: Schema.optional(Schema.NullOr(Schema.String)),
@@ -70,6 +72,7 @@ export function xAiPromptCompleteFromSessionUpdate(
     promptId,
     ...(stopReason === undefined ? {} : { stopReason }),
     ...(update.agent_result === undefined ? {} : { agentResult: update.agent_result }),
+    ...(update.usage === undefined ? {} : { usage: update.usage }),
   };
 }
 
@@ -505,19 +508,110 @@ export function xAiSubagentFinishedNotice(
   };
 }
 
-export const registerXAiSubagentFinished = (
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function extractXAiTurnUsage(raw: unknown): EffectAcpSchema.Usage | undefined {
+  const record = unknownRecord(raw);
+  if (record === undefined) return undefined;
+  const inputTokens = nonNegativeInteger(record.inputTokens);
+  const outputTokens = nonNegativeInteger(record.outputTokens);
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  const totalTokens = nonNegativeInteger(record.totalTokens) ?? inputTokens + outputTokens;
+  const cachedReadTokens = nonNegativeInteger(record.cachedReadTokens);
+  const cachedWriteTokens =
+    nonNegativeInteger(record.cacheCreationTokens) ?? nonNegativeInteger(record.cachedWriteTokens);
+  const thoughtTokens =
+    nonNegativeInteger(record.reasoningTokens) ?? nonNegativeInteger(record.thoughtTokens);
+  return {
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    ...(cachedReadTokens === undefined ? {} : { cachedReadTokens }),
+    ...(cachedWriteTokens === undefined ? {} : { cachedWriteTokens }),
+    ...(thoughtTokens === undefined ? {} : { thoughtTokens }),
+  };
+}
+
+interface XAiStepTokenUsage {
+  readonly usedTokens: number;
+  readonly inputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningOutputTokens: number;
+}
+
+function extractXAiResponseStepUsage(raw: unknown): XAiStepTokenUsage | undefined {
+  const record = unknownRecord(raw);
+  if (record === undefined) return undefined;
+  const uncachedInput = nonNegativeInteger(record.input_tokens);
+  const cachedInputTokens = nonNegativeInteger(record.cache_read_input_tokens);
+  const cacheCreation = nonNegativeInteger(record.cache_creation_input_tokens) ?? 0;
+  const outputTokens = nonNegativeInteger(record.output_tokens);
+  if (
+    uncachedInput === undefined &&
+    cachedInputTokens === undefined &&
+    outputTokens === undefined
+  ) {
+    return undefined;
+  }
+  const inputTokens = (uncachedInput ?? 0) + (cachedInputTokens ?? 0) + cacheCreation;
+  const output = outputTokens ?? 0;
+  return {
+    usedTokens: inputTokens + output,
+    inputTokens,
+    cachedInputTokens: cachedInputTokens ?? 0,
+    outputTokens: output,
+    reasoningOutputTokens: nonNegativeInteger(record.reasoning_tokens) ?? 0,
+  };
+}
+
+export const registerXAiSessionNotifications = (
   runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "handleExtNotification">,
-  finish: (notice: XAiSubagentFinishedNotice) => Effect.Effect<void>,
-): Effect.Effect<void> =>
-  Effect.forEach(
+  handlers: {
+    readonly finishSubagent: (notice: XAiSubagentFinishedNotice) => Effect.Effect<void>;
+    readonly reportStepTokenUsage: (input: {
+      readonly sessionId: string;
+      readonly usage: XAiStepTokenUsage;
+    }) => Effect.Effect<void>;
+    readonly markEndedTurn: (sessionId: string) => Effect.Effect<void>;
+  },
+): Effect.Effect<void> => {
+  // Grok always emits tool_call_delta_chunk before response_completed when a step invokes a tool.
+  const sawToolDeltaBySession = new Set<string>();
+  return Effect.forEach(
     xAiSessionNotificationMethods,
     (method) =>
       runtime.handleExtNotification(method, XAiSessionUpdateNotification, (notification) => {
+        const update = notification.update;
+        if (update.sessionUpdate === "tool_call_delta_chunk") {
+          sawToolDeltaBySession.add(notification.sessionId);
+          return Effect.void;
+        }
+        if (update.sessionUpdate === "response_completed") {
+          const hadToolDelta = sawToolDeltaBySession.delete(notification.sessionId);
+          const usage = extractXAiResponseStepUsage(update.usage);
+          const reportUsage =
+            usage === undefined
+              ? Effect.void
+              : handlers.reportStepTokenUsage({ sessionId: notification.sessionId, usage });
+          return reportUsage.pipe(
+            Effect.andThen(
+              hadToolDelta ? Effect.void : handlers.markEndedTurn(notification.sessionId),
+            ),
+          );
+        }
+        if (update.sessionUpdate === "turn_completed") {
+          sawToolDeltaBySession.delete(notification.sessionId);
+          return Effect.void;
+        }
         const notice = xAiSubagentFinishedNotice(notification);
-        return notice === null ? Effect.void : finish(notice);
+        return notice === null ? Effect.void : handlers.finishSubagent(notice);
       }),
     { discard: true },
   );
+};
 
 function isGenericAcpToolTitle(title: string | undefined): boolean {
   const key = (title ?? "").trim().toLowerCase();
@@ -1315,8 +1409,10 @@ function promptResponseFromXAi(
   if (notification.agentResult !== undefined) {
     meta.agentResult = notification.agentResult as Schema.Json;
   }
+  const usage = extractXAiTurnUsage(notification.usage);
   return {
     stopReason,
+    ...(usage === undefined ? {} : { usage }),
     _meta: meta,
   };
 }
@@ -1577,6 +1673,11 @@ export const makeXAiPromptCompletionRuntime = Effect.fn("makeXAiPromptCompletion
           .pipe(Effect.forkChild);
         return yield* Effect.raceFirst(
           Fiber.join(promptRpcFiber).pipe(
+            Effect.map((response) => {
+              if (response.usage !== undefined) return response;
+              const usage = extractXAiTurnUsage(unknownRecord(response._meta)?.usage);
+              return usage === undefined ? response : { ...response, usage };
+            }),
             Effect.catchCauseIf(
               (cause) => Cause.hasInterruptsOnly(cause),
               (_cause) => Effect.succeed(cancelledResponse),

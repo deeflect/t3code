@@ -3,9 +3,23 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import {
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "@effect/vitest";
 
-import { appendLocalTelemetryEvent, mirrorClaudeUsageLimits } from "./LocalHarnessBridge.ts";
+import {
+  appendLocalTelemetryEvent,
+  appendLocalToolTrace,
+  appendLocalUsageLimitsTrace,
+  mirrorClaudeUsageLimits,
+} from "./LocalHarnessBridge.ts";
 
 describe("LocalHarnessBridge", () => {
   it("appends local telemetry NDJSON events", async () => {
@@ -78,6 +92,93 @@ describe("LocalHarnessBridge", () => {
       ]);
       expect(merged.window_observed["5h"]).toBe(1_796_061_600);
       expect(merged.window_observed["Fable 7d"]).toBe(1_796_061_600);
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes local-only tool-call and usage-limits traces with ids and timings", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-local-traces-"));
+    try {
+      const logPath = NodePath.join(dir, "t3-events.ndjson");
+      const startedAt = DateTime.makeUnsafe("2026-11-30T18:00:00.000Z");
+      const completedAt = DateTime.makeUnsafe("2026-11-30T18:00:02.500Z");
+      await appendLocalToolTrace(
+        "grok",
+        {
+          id: TurnItemId.make("item-1"),
+          threadId: ThreadId.make("thread-1"),
+          runId: RunId.make("run-1"),
+          nodeId: NodeId.make("node-1"),
+          providerThreadId: ProviderThreadId.make("pthread-1"),
+          providerTurnId: ProviderTurnId.make("pturn-1"),
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "Run tests",
+          startedAt,
+          completedAt,
+          updatedAt: completedAt,
+          type: "command_execution",
+          input: "vp test run foo",
+          output: "1 passed",
+          exitCode: 1,
+        },
+        logPath,
+      );
+      await appendLocalUsageLimitsTrace(
+        "antigravity",
+        "antigravity",
+        {
+          checkedAt: "2026-11-30T18:01:00.000Z",
+          windows: [
+            {
+              id: "gemini_5h",
+              kind: "session",
+              label: "Gemini 5h",
+              windowDurationMins: 300,
+              usedPercent: 35,
+              resetsAt: "2026-11-30T22:00:00.000Z",
+            },
+          ],
+        },
+        logPath,
+      );
+
+      const events = (await NodeFSP.readFile(logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events).toHaveLength(2);
+      expect(events[0].event).toBe("provider.tool.trace");
+      expect(events[0].properties).toMatchObject({
+        driver: "grok",
+        threadId: "thread-1",
+        providerThreadId: "pthread-1",
+        providerTurnId: "pturn-1",
+        itemId: "item-1",
+        toolName: "command_execution",
+        isError: true,
+        durationMs: 2500,
+        argBytes: 15,
+        resultBytes: 8,
+      });
+      expect(events[1].event).toBe("provider.usage_limits.trace");
+      expect(events[1].properties).toEqual({
+        driver: "antigravity",
+        instanceId: "antigravity",
+        checkedAt: "2026-11-30T18:01:00.000Z",
+        windows: [
+          {
+            id: "gemini_5h",
+            label: "Gemini 5h",
+            usedPercent: 35,
+            leftPercent: 65,
+            resetsAt: "2026-11-30T22:00:00.000Z",
+          },
+        ],
+      });
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

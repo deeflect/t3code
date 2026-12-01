@@ -31,6 +31,7 @@ import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
 } from "../telemetry/ProviderUsageAnalytics.ts";
+import { appendLocalToolTrace, isLocalTraceToolItem } from "../telemetry/LocalHarnessBridge.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
@@ -260,6 +261,7 @@ export const layer: Layer.Layer<
     const usageLimitResets = yield* UsageLimitResetFallback;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
+    const completedToolTraces = new Set<string>();
 
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -890,8 +892,27 @@ export const layer: Layer.Layer<
               ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
-                  if (storedEvents.length === 0 || input.event.type !== "provider_turn.updated")
+                  if (storedEvents.length === 0) return;
+                  if (input.event.type === "turn_item.updated") {
+                    const turnItem = input.event.turnItem;
+                    if (
+                      !isLocalTraceToolItem(turnItem) ||
+                      (turnItem.status !== "completed" &&
+                        turnItem.status !== "failed" &&
+                        turnItem.status !== "interrupted")
+                    )
+                      return;
+                    const toolKey = `${input.providerInstanceId}:${turnItem.id}`;
+                    if (completedToolTraces.has(toolKey)) return;
+                    completedToolTraces.add(toolKey);
+                    if (completedToolTraces.size > 4096) {
+                      const oldest = completedToolTraces.values().next().value;
+                      if (oldest !== undefined) completedToolTraces.delete(oldest);
+                    }
+                    void appendLocalToolTrace(input.event.driver, turnItem);
                     return;
+                  }
+                  if (input.event.type !== "provider_turn.updated") return;
                   const providerTurn = input.event.providerTurn;
                   if (
                     providerTurn.status !== "completed" &&

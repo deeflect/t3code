@@ -47,6 +47,7 @@ import { acpCompletedTurnShouldTerminalizeTool } from "@t3tools/provider-acp/ser
 import {
   makeGrokAcpAdapterFlavor,
   makeGrokAdapterV2,
+  makeXAiPromptCompletionRuntime,
   GROK_PROVIDER,
   GROK_ACP_INITIALIZE_META,
 } from "@t3tools/provider-grok/testing";
@@ -815,5 +816,385 @@ describe("Grok native questions", () => {
       });
       yield* Deferred.await(terminal);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // A Stop hook that rejects the stop resumes the turn after Grok's answer; Grok's
+  // response_completed without tool_call_delta_chunk marks that answer final_answer.
+  it.live(
+    "marks a reply Grok ended its turn on as final_answer and reports cachedInputTokens",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "grok-stop-hook-" });
+        const transcript: AcpReplayTranscript = {
+          provider: GROK_PROVIDER,
+          protocol: "acp.ndjson-jsonrpc",
+          version: "1",
+          scenario: "grok-stop-hook-usage",
+          entries: [
+            {
+              type: "expect_outbound",
+              label: "initialize",
+              frame: { kind: "request", method: "initialize", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              label: "initialized",
+              frame: {
+                kind: "response",
+                method: "initialize",
+                result: {
+                  protocolVersion: 1,
+                  agentCapabilities: { loadSession: true, promptCapabilities: { image: false } },
+                  authMethods: [{ id: "replay", name: "Replay" }],
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "session.new",
+              frame: { kind: "request", method: "session/new", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              label: "session.created",
+              frame: {
+                kind: "response",
+                method: "session/new",
+                result: {
+                  sessionId: "grok-stop-hook-session",
+                  models: {
+                    currentModelId: "grok-build",
+                    availableModels: [
+                      {
+                        modelId: "grok-build",
+                        name: "Grok Build",
+                        _meta: { totalContextTokens: 500_000 },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "prompt",
+              frame: { kind: "request", method: "session/prompt", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              label: "progress text",
+              frame: {
+                kind: "notification",
+                method: "session/update",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Checking." },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "tool delta",
+              frame: {
+                kind: "notification",
+                method: "_x.ai/session_notification",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "tool_call_delta_chunk",
+                    tool_call_id: "call-1",
+                    name: "read_file",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "response 1 completed",
+              frame: {
+                kind: "notification",
+                method: "_x.ai/session_notification",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "response_completed",
+                    usage: {
+                      input_tokens: 1000,
+                      cache_read_input_tokens: 2000,
+                      cache_creation_input_tokens: 0,
+                      output_tokens: 50,
+                      reasoning_tokens: 10,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "tool call",
+              frame: {
+                kind: "notification",
+                method: "session/update",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "call-1",
+                    title: "read_file",
+                    status: "completed",
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "full answer",
+              frame: {
+                kind: "notification",
+                method: "session/update",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Full answer." },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "response 2 completed (no tool)",
+              frame: {
+                kind: "notification",
+                method: "_x.ai/session_notification",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "response_completed",
+                    usage: {
+                      input_tokens: 500,
+                      cache_read_input_tokens: 4500,
+                      cache_creation_input_tokens: 0,
+                      output_tokens: 120,
+                      reasoning_tokens: 30,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "resumed closing note after stop hook",
+              frame: {
+                kind: "notification",
+                method: "session/update",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Checked again." },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "response 3 completed",
+              frame: {
+                kind: "notification",
+                method: "_x.ai/session_notification",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "response_completed",
+                    usage: {
+                      input_tokens: 200,
+                      cache_read_input_tokens: 5000,
+                      cache_creation_input_tokens: 0,
+                      output_tokens: 40,
+                      reasoning_tokens: 15,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "turn completed",
+              frame: {
+                kind: "notification",
+                method: "_x.ai/session_notification",
+                params: {
+                  sessionId: "grok-stop-hook-session",
+                  update: {
+                    sessionUpdate: "turn_completed",
+                    prompt_id: "t3-xai-prompt-1",
+                    stop_reason: "end_turn",
+                    usage: {
+                      inputTokens: 13200,
+                      outputTokens: 210,
+                      totalTokens: 13410,
+                      cachedReadTokens: 11500,
+                      cacheCreationTokens: 0,
+                      reasoningTokens: 55,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "complete",
+              frame: {
+                kind: "response",
+                method: "session/prompt",
+                result: {
+                  stopReason: "end_turn",
+                  _meta: {
+                    promptId: "t3-xai-prompt-1",
+                    usage: {
+                      inputTokens: 13200,
+                      outputTokens: 210,
+                      totalTokens: 13410,
+                      cachedReadTokens: 11500,
+                      cacheCreationTokens: 0,
+                      reasoningTokens: 55,
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        };
+        const statusPath = path.join(workspace, "status.json");
+        const scriptPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+        );
+        const instanceId = ProviderInstanceId.make("grok-stop-hook");
+        const threadId = ThreadId.make("grok-stop-hook-thread");
+        const makeReplay = makeAcpReplayRuntime({
+          transcript,
+          statusPath,
+          scriptPath,
+          childProcessSpawner,
+          fileSystem: fs,
+          initializeMeta: GROK_ACP_INITIALIZE_META,
+        });
+        const adapter = yield* makeGrokAdapterV2({
+          instanceId,
+          settings: LAUNCH_TEST_GROK_SETTINGS,
+          environment: {},
+          hostPlatform: "darwin",
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeReplay(input).pipe(Effect.flatMap(makeXAiPromptCompletionRuntime)),
+        });
+        const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const modelSelection = { instanceId, model: "grok-build" };
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("grok-stop-hook-session"),
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const collected: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const terminal = yield* Deferred.make<void>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => {
+            collected.push(event);
+            if (event.type === "turn.terminal") return Deferred.succeed(terminal, undefined);
+            return Effect.void;
+          }),
+          Effect.forkScoped,
+        );
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          appThread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("grok-stop-hook-project"),
+            title: "Grok stop hook",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: workspace,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make("grok-stop-hook-run"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("grok-stop-hook-attempt"),
+          rootNodeId: NodeId.make("grok-stop-hook-root"),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("grok-stop-hook-message"),
+            text: "Fix it.",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        yield* Deferred.await(terminal);
+
+        const phaseOf = (text: string) => {
+          const item = collected.findLast(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "assistant_message" &&
+              event.turnItem.text === text,
+          );
+          return item?.type === "turn_item.updated" && item.turnItem.type === "assistant_message"
+            ? (item.turnItem.phase ?? null)
+            : "missing";
+        };
+        assert.deepEqual(["Checking.", "Full answer.", "Checked again."].map(phaseOf), [
+          null,
+          "final_answer",
+          null,
+        ]);
+        const finalTurn = collected.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.isDefined(finalTurn);
+        if (finalTurn?.type === "provider_turn.updated") {
+          assert.equal(finalTurn.providerTurn.tokenUsage?.cachedInputTokens, 5000);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.inputTokens, 5200);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.usedTokens, 5240);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.maxTokens, 500_000);
+          assert.equal(finalTurn.providerTurn.turnTokenUsage?.cachedInputTokens, 11500);
+          assert.equal(finalTurn.providerTurn.turnTokenUsage?.inputTokens, 13200);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

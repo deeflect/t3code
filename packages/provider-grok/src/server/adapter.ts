@@ -53,7 +53,7 @@ import {
   xAiBackgroundShellTaskId,
   isXAiPersistentMonitor,
   extractXAiExitPlanMarkdown,
-  registerXAiSubagentFinished,
+  registerXAiSessionNotifications,
   makeXAiAskUserQuestionCancelledResponse,
   makeXAiAskUserQuestionResponse,
   makeXAiExitPlanModeCapturedResponse,
@@ -185,11 +185,19 @@ const registerGrokAcpExtensions: NonNullable<AcpAdapterV2Flavor["registerExtensi
   requestUserInput,
   applyBackgroundTaskMutation,
   finishSubagent,
+  reportStepTokenUsage,
+  markEndedTurn,
   captureProposedPlan,
   lastProposedPlanMarkdown,
 }) =>
   registerXAiBackgroundTaskTracking(runtime, applyBackgroundTaskMutation).pipe(
-    Effect.andThen(registerXAiSubagentFinished(runtime, finishSubagent)),
+    Effect.andThen(
+      registerXAiSessionNotifications(runtime, {
+        finishSubagent,
+        reportStepTokenUsage,
+        markEndedTurn,
+      }),
+    ),
     Effect.andThen(registerGrokAskUserQuestionExtensions({ runtime, requestUserInput })),
     Effect.andThen(
       registerGrokExitPlanModeExtensions({
@@ -380,6 +388,7 @@ export function makeGrokAcpAdapterFlavor(
     // Grok accepts image blocks despite advertising promptCapabilities.image:false.
     supportsImagePrompts: true,
     supportsCompaction: true,
+    reportsPerTurnPromptUsage: true,
     steering: grokSteering,
     extractContextUsage: extractGrokContextUsage,
     // Grok expands only a leading `/name`, while the `$` picker inserts `$name` from the

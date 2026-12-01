@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -322,6 +323,15 @@ export interface AcpAdapterV2ExtensionContext {
     readonly sessionId: string;
     readonly state: "running" | "idle";
   }) => Effect.Effect<void>;
+  /** Updates live per-step token usage (including cache reads) for agents that report it via extensions. */
+  readonly reportStepTokenUsage: (input: {
+    readonly sessionId: string;
+    readonly usage: Omit<OrchestrationV2ProviderTurnTokenUsage, "updatedAt" | "maxTokens"> & {
+      readonly maxTokens?: number | null;
+    };
+  }) => Effect.Effect<void>;
+  /** Marks that the model ended its reply without tool calls; further output promotes it to `final_answer`. */
+  readonly markEndedTurn: (sessionId: string) => Effect.Effect<void>;
   readonly requestUserInput: (
     input: AcpAdapterV2UserInputRequest,
     requestContext: EffectAcpProtocol.AcpRequestContext,
@@ -738,6 +748,8 @@ export interface AcpAdapterV2Flavor {
    * open. A turn that ends on the deferred finalize waits for it instead of the short debounce.
    */
   readonly replyEndsWithUsageUpdate?: boolean;
+  /** ACP carries no per-step stop_reason; flavors whose text chunks are user replies mark them final_answer. */
+  readonly assistantTextIsFinalAnswer?: boolean;
   /**
    * True when the agent has a queued wake or in-flight reply that has not streamed yet (for
    * example, a second background task finished while the first wake's reply was running).
@@ -1869,6 +1881,10 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  tokenUsage: OrchestrationV2ProviderTurnTokenUsage | undefined;
+  lastAssistantReply: ActiveTextSegment | null;
+  // The latest model response ended without tool calls; output after it means a Stop hook or wake resumed the turn.
+  endedTurn: boolean;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -3674,9 +3690,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           kind: "user" | "assistant" | "reasoning",
           completed: boolean,
           flushOf?: ActiveTextSegment,
+          phase?: "final_answer",
+          segmentOverride?: ActiveTextSegment,
         ) {
           const stream = textStreamFor(context, kind);
-          const segment = stream.current;
+          const segment = segmentOverride ?? stream.current;
           if (segment === null) return;
           if (flushOf !== undefined && (segment !== flushOf || !segment.dirty)) return;
           // The node carries no text, so it changes only when the segment
@@ -3723,6 +3741,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (kind !== "reasoning") {
             const messageId = providerMessageId(segment.nativeItemId);
             const messageNodeId = kind === "user" ? context.input.rootNodeId : nodeId;
+            const resolvedPhase =
+              phase ??
+              (completed && flavor.assistantTextIsFinalAnswer === true
+                ? ("final_answer" as const)
+                : undefined);
             const message: OrchestrationV2ConversationMessage = {
               createdBy: kind === "user" ? "user" : "agent",
               creationSource: "provider",
@@ -3789,6 +3812,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       messageId,
                       text,
                       streaming: !completed,
+                      ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
                     },
                   },
             );
@@ -3849,10 +3873,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const segment = stream.current;
           if (segment === null) return;
           yield* emitTextSegment(context, kind, true);
+          if (kind === "assistant" && segment.text.length > 0) {
+            context.lastAssistantReply = { ...segment };
+          }
           if (segment.sourceMessageId !== null) {
             stream.closedNamedSegments.set(segment.sourceMessageId, segment);
           }
           stream.current = null;
+        });
+
+        const promoteEndedTurnReply = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (!context.endedTurn) return;
+          context.endedTurn = false;
+          const answer = context.lastAssistantReply;
+          context.lastAssistantReply = null;
+          if (answer === null) return;
+          yield* emitTextSegment(context, "assistant", true, undefined, "final_answer", answer);
         });
 
         const closeTextStreams = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
@@ -3896,6 +3932,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           messageId?: string | null,
         ) {
           if (text.length === 0) return;
+          if (kind !== "user") yield* promoteEndedTurnReply(context);
           for (const other of ["user", "reasoning", "assistant"] as const) {
             if (other !== kind) yield* closeTextStream(context, other);
           }
@@ -3926,6 +3963,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           text: string,
           messageId: string,
         ) {
+          if (kind !== "user") yield* promoteEndedTurnReply(context);
           for (const other of ["user", "reasoning", "assistant"] as const) {
             if (other !== kind) yield* closeTextStream(context, other);
           }
@@ -5386,8 +5424,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
         ) {
+          yield* promoteEndedTurnReply(context);
           if (context.assistant.current?.sourceMessageId == null)
             yield* closeTextStream(context, "assistant");
+          context.lastAssistantReply = null;
           if (context.reasoning.current?.sourceMessageId == null)
             yield* closeTextStream(context, "reasoning");
           yield* closeTextStream(context, "user");
@@ -8592,6 +8632,58 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     }
                   }),
                 ).pipe(Effect.asVoid),
+              reportStepTokenUsage: ({ sessionId, usage }) =>
+                runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    if (yield* Ref.get(stoppedRunQuarantine)) return;
+                    const context = yield* Ref.get(activeTurn);
+                    if (
+                      context === null ||
+                      context.finalized ||
+                      context.nativeThreadId !== sessionId
+                    )
+                      return;
+                    const withWindow = yield* withModelContextWindow(sessionId, {
+                      usedTokens: usage.usedTokens,
+                      ...(usage.maxTokens !== undefined && usage.maxTokens !== null
+                        ? { maxTokens: usage.maxTokens }
+                        : context.contextUsage?.maxTokens !== undefined
+                          ? { maxTokens: context.contextUsage.maxTokens }
+                          : {}),
+                    });
+                    const now = yield* DateTime.now;
+                    context.tokenUsage = {
+                      ...usage,
+                      maxTokens: withWindow.maxTokens ?? null,
+                      updatedAt: DateTime.formatIso(now),
+                    };
+                    yield* emitProviderEvent({
+                      type: "provider_turn.updated",
+                      driver,
+                      threadId: context.input.threadId,
+                      providerTurn: providerTurnPayload(context, "running", null),
+                    });
+                  }),
+                ).pipe(Effect.asVoid),
+              markEndedTurn: (sessionId) =>
+                runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  Effect.gen(function* () {
+                    if (yield* Ref.get(stoppedRunQuarantine)) return;
+                    const context = yield* Ref.get(activeTurn);
+                    if (
+                      context === null ||
+                      context.finalized ||
+                      context.nativeThreadId !== sessionId
+                    )
+                      return;
+                    yield* closeTextStream(context, "assistant");
+                    if (context.lastAssistantReply !== null) {
+                      context.endedTurn = true;
+                    }
+                  }),
+                ).pipe(Effect.asVoid),
               applyBackgroundTaskMutation: (incoming) =>
                 runRuntimeCallbackAtGeneration(
                   handlerGeneration,
@@ -9384,32 +9476,72 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           status: OrchestrationV2ProviderTurn["status"],
           completedAt: DateTime.Utc | null,
-        ): OrchestrationV2ProviderTurn => ({
-          id: context.providerTurnId,
-          providerThreadId: context.input.providerThread.id,
-          nodeId: context.input.rootNodeId,
-          runAttemptId: context.input.attemptId,
-          nativeTurnRef:
-            context.nativePromptId === undefined
-              ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
-              : { driver, nativeId: context.nativePromptId, strength: "strong" },
-          ordinal: context.input.providerTurnOrdinal,
-          status,
-          startedAt: context.startedAt,
-          completedAt,
-          ...(status === "running" || status === "pending"
-            ? {}
-            : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
-                turnTokenUsage: acpPerTurnPromptUsage(
-                  context.promptUsage,
-                  context.subagents.size > 0,
-                  status,
-                  flavor.geminiPromptUsage,
-                ),
-              }),
-        });
+        ): OrchestrationV2ProviderTurn => {
+          if (status === "running" || status === "pending") {
+            return {
+              id: context.providerTurnId,
+              providerThreadId: context.input.providerThread.id,
+              nodeId: context.input.rootNodeId,
+              runAttemptId: context.input.attemptId,
+              nativeTurnRef:
+                context.nativePromptId === undefined
+                  ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
+                  : { driver, nativeId: context.nativePromptId, strength: "strong" },
+              ordinal: context.input.providerTurnOrdinal,
+              status,
+              startedAt: context.startedAt,
+              completedAt,
+              ...(context.tokenUsage === undefined ? {} : { tokenUsage: context.tokenUsage }),
+            };
+          }
+          // The prompt tap only captures usage for flavors that declared
+          // per-turn counters, so undeclared agents stay unavailable here.
+          const turnTokenUsage = acpPerTurnPromptUsage(
+            context.promptUsage,
+            context.subagents.size > 0,
+            status,
+            flavor.geminiPromptUsage,
+          );
+          const tokenUsage: OrchestrationV2ProviderTurnTokenUsage | undefined =
+            context.tokenUsage ??
+            (context.promptUsage !== undefined && completedAt !== null
+              ? {
+                  usedTokens:
+                    context.contextUsage?.usedTokens ??
+                    (turnTokenUsage.inputTokens ?? 0) + (turnTokenUsage.outputTokens ?? 0),
+                  maxTokens: context.contextUsage?.maxTokens ?? null,
+                  ...(turnTokenUsage.inputTokens === undefined
+                    ? {}
+                    : { inputTokens: turnTokenUsage.inputTokens }),
+                  ...(turnTokenUsage.cachedInputTokens === undefined
+                    ? {}
+                    : { cachedInputTokens: turnTokenUsage.cachedInputTokens }),
+                  ...(turnTokenUsage.outputTokens === undefined
+                    ? {}
+                    : { outputTokens: turnTokenUsage.outputTokens }),
+                  ...(turnTokenUsage.reasoningTokens === undefined
+                    ? {}
+                    : { reasoningOutputTokens: turnTokenUsage.reasoningTokens }),
+                  updatedAt: DateTime.formatIso(completedAt),
+                }
+              : undefined);
+          return {
+            id: context.providerTurnId,
+            providerThreadId: context.input.providerThread.id,
+            nodeId: context.input.rootNodeId,
+            runAttemptId: context.input.attemptId,
+            nativeTurnRef:
+              context.nativePromptId === undefined
+                ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
+                : { driver, nativeId: context.nativePromptId, strength: "strong" },
+            ordinal: context.input.providerTurnOrdinal,
+            status,
+            startedAt: context.startedAt,
+            completedAt,
+            ...(tokenUsage === undefined ? {} : { tokenUsage }),
+            turnTokenUsage,
+          };
+        };
 
         const terminalizeOpenRunOwnedItems = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -10603,6 +10735,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
+              tokenUsage: undefined,
+              lastAssistantReply: null,
+              endedTurn: false,
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,

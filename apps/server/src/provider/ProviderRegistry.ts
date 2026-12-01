@@ -34,6 +34,7 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
+import { appendLocalUsageLimitsTrace } from "../telemetry/LocalHarnessBridge.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
@@ -671,6 +672,24 @@ export const layer = Layer.effect(
       );
 
       if (haveProvidersChanged(previousProviders, providers)) {
+        const previousByKey = new Map(
+          previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
+        );
+        for (const provider of providersToPersist) {
+          if (
+            provider.usageLimits?.windows.length &&
+            !Equal.equals(
+              previousByKey.get(snapshotInstanceKey(provider))?.usageLimits,
+              provider.usageLimits,
+            )
+          ) {
+            void appendLocalUsageLimitsTrace(
+              provider.driver,
+              provider.instanceId,
+              provider.usageLimits,
+            );
+          }
+        }
         if (options?.persist !== false) {
           yield* Effect.forEach(providersToPersist, persistProvider, {
             concurrency: "unbounded",

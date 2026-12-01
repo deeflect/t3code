@@ -3499,4 +3499,178 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
       ]);
     }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "reports cachedInputTokens on providerTurn.tokenUsage while keeping context window fill",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+        const instanceId = ProviderInstanceId.make("antigravity-token-usage-test");
+        const threadId = ThreadId.make("thread-antigravity-token-usage");
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: { T3_ACP_ANTIGRAVITY: "1" },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                handleSessionUpdate: (handler) =>
+                  Effect.sync(() => {
+                    sessionUpdate = handler;
+                  }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+                prompt: () =>
+                  Effect.gen(function* () {
+                    if (sessionUpdate !== undefined) {
+                      const emit = (update: EffectAcpSchema.SessionUpdate) =>
+                        sessionUpdate!(
+                          normalizeAntigravitySessionUpdate({
+                            sessionId: "mock-session-1",
+                            update,
+                          }),
+                        );
+                      yield* emit({
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: "Full answer." },
+                      });
+                      yield* emit({
+                        sessionUpdate: "tool_call",
+                        toolCallId: "verify-1",
+                        title: "Run tests",
+                        kind: "execute",
+                        status: "completed",
+                      });
+                      yield* emit({
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: "Tests passed." },
+                      });
+                      yield* emit({
+                        sessionUpdate: "usage_update",
+                        used: 120_000,
+                        size: 1_048_576,
+                      });
+                    }
+                    return {
+                      stopReason: "end_turn" as const,
+                      usage: {
+                        totalTokens: 401_200,
+                        inputTokens: 40_000,
+                        cachedReadTokens: 360_000,
+                        outputTokens: 1_200,
+                        thoughtTokens: 400,
+                      },
+                    };
+                  }),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-token-usage"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        yield* session.startTurn({
+          appThread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project-antigravity-token-usage"),
+            title: "Antigravity token usage",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: process.cwd(),
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make("run-antigravity-token-usage"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt-antigravity-token-usage"),
+          rootNodeId: NodeId.make("node-antigravity-token-usage"),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message-antigravity-token-usage"),
+            text: "hi",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const events = Array.from(
+          yield* session.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          ),
+        );
+        const finalTurn = events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.isDefined(finalTurn);
+        if (finalTurn?.type === "provider_turn.updated") {
+          assert.equal(finalTurn.providerTurn.tokenUsage?.usedTokens, 120_000);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.maxTokens, 1_048_576);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.inputTokens, 400_000);
+          assert.equal(finalTurn.providerTurn.tokenUsage?.cachedInputTokens, 360_000);
+          assert.equal(finalTurn.providerTurn.turnTokenUsage?.cachedInputTokens, 360_000);
+        }
+        const phases = ["Full answer.", "Tests passed."].map((text) => {
+          const item = events.findLast(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "assistant_message" &&
+              event.turnItem.text === text,
+          );
+          return item?.type === "turn_item.updated" && item.turnItem.type === "assistant_message"
+            ? (item.turnItem.phase ?? null)
+            : "missing";
+        });
+        assert.deepEqual(phases, ["final_answer", "final_answer"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
