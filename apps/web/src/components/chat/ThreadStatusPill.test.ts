@@ -1,9 +1,30 @@
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { resolveThreadPromptCache } from "./ThreadStatusPill";
+import { resolveThreadPromptCache, resolveThreadStatusLimits } from "./ThreadStatusPill";
 
 const updatedAt = "2026-01-01T00:00:00Z";
 const lastUsedAt = Date.parse(updatedAt);
+
+function makeProvider(
+  driver: string,
+  windows: NonNullable<ServerProvider["usageLimits"]>["windows"],
+): ServerProvider {
+  return {
+    instanceId: ProviderInstanceId.make(driver),
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: updatedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: { checkedAt: updatedAt, windows },
+  };
+}
 
 it("prefers the lifetime a provider reports over an estimate", () => {
   expect(
@@ -46,4 +67,63 @@ it("estimates for drivers with cache thresholds and skips unknown ones", () => {
       promptCacheTtlMs: undefined,
     }),
   ).toBeNull();
+});
+
+it("aligns Antigravity pill percentage and rows to the active model pool", () => {
+  const antigravity = makeProvider("antigravity", [
+    { id: "claude-gpt-5h", kind: "session", label: "Claude+GPT 5h", usedPercent: 100 },
+    { id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 10 },
+    { id: "claude-gpt-7d", kind: "weekly", label: "Claude+GPT 7d", usedPercent: 50 },
+    { id: "gemini-7d", kind: "weekly", label: "Gemini 7d", usedPercent: 23 },
+  ]);
+
+  const gemini = resolveThreadStatusLimits(
+    {
+      providerInstanceId: antigravity.instanceId,
+      model: "gemini-4-neon",
+      providers: [antigravity],
+      sources: [],
+    },
+    lastUsedAt,
+  );
+  expect(gemini.limits.map((l) => [l.key, l.left])).toEqual([
+    ["gemini-5h", 90],
+    ["gemini-7d", 77],
+  ]);
+  expect(gemini.tightest?.left).toBe(77);
+
+  const claude = resolveThreadStatusLimits(
+    {
+      providerInstanceId: antigravity.instanceId,
+      model: "claude-opus-5-5",
+      providers: [antigravity],
+      sources: [],
+    },
+    lastUsedAt,
+  );
+  expect(claude.limits.map((l) => [l.key, l.left])).toEqual([
+    ["claude-gpt-5h", 0],
+    ["claude-gpt-7d", 50],
+  ]);
+  expect(claude.tightest?.left).toBe(0);
+});
+
+it("does not let overflow credit or spend caps override plan windows in the pill", () => {
+  const codex = makeProvider("codex", [
+    { id: "primary", kind: "session", label: "Session", usedPercent: 10 },
+    { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 25 },
+    { id: "individual", kind: "monthly", label: "Monthly credit limit", usedPercent: 100 },
+  ]);
+  const result = resolveThreadStatusLimits(
+    {
+      providerInstanceId: codex.instanceId,
+      model: "gpt-6.2-astra",
+      providers: [codex],
+      sources: [],
+    },
+    lastUsedAt,
+  );
+  expect(result.limits.map((l) => l.key)).toEqual(["primary", "secondary", "individual"]);
+  expect(result.tightest?.key).toBe("secondary");
+  expect(result.tightest?.left).toBe(75);
 });

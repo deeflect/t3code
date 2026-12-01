@@ -1,4 +1,4 @@
-import { remainingPercent } from "@t3tools/shared/usageLimits";
+import { isOverflowUsageWindow, remainingPercent } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
@@ -133,6 +133,69 @@ function CacheWarmth({
   );
 }
 
+export interface ThreadStatusLimitRow {
+  readonly key: string;
+  readonly label: string;
+  readonly left: number;
+  readonly resetsAt: number | null;
+  readonly overflow: boolean;
+}
+
+export function resolveThreadStatusLimits(
+  usage: Omit<ThreadDetailsUsageInput, "contextWindow">,
+  now: number,
+): {
+  readonly limits: readonly ThreadStatusLimitRow[];
+  readonly tightest: ThreadStatusLimitRow | null;
+} {
+  const provider = usage.providers.find((entry) => entry.instanceId === usage.providerInstanceId);
+  const resolved = resolveThreadDetailsLimits(
+    usage.providerInstanceId,
+    usage.model,
+    usage.providers,
+    usage.sources,
+    now,
+  );
+  const limits: ThreadStatusLimitRow[] = [
+    ...(resolved?.kind === "pool"
+      ? resolved.windows.map((window) => {
+          const driver = window.members[0]?.account.driver ?? provider?.driver;
+          return {
+            key: window.id,
+            label: window.label,
+            left: window.remainingPercent,
+            resetsAt: nextPoolReset(window, now)?.at ?? null,
+            overflow: driver ? isOverflowUsageWindow(driver, window, resolved.windows) : false,
+          };
+        })
+      : resolved && limitsNotice(resolved.limits) === null
+        ? resolved.limits.windows.map((window) => ({
+            key: window.id,
+            label: window.label,
+            left: remainingPercent(window),
+            resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
+            overflow: provider
+              ? isOverflowUsageWindow(provider.driver, window, resolved.limits.windows)
+              : false,
+          }))
+        : []),
+    ...resolveThreadHttpQuotas(usage.providerInstanceId, usage.sources).map(({ key, window }) => ({
+      key,
+      label: window.label,
+      left: remainingPercent(window),
+      resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
+      overflow: false,
+    })),
+  ];
+  const primary = limits.filter((limit) => !limit.overflow);
+  const candidates = primary.length > 0 ? primary : limits;
+  const tightest = candidates.reduce<ThreadStatusLimitRow | null>(
+    (lowest, limit) => (lowest === null || limit.left < lowest.left ? limit : lowest),
+    null,
+  );
+  return { limits, tightest };
+}
+
 /** The thread's prompt cache and tightest usage limit in the title bar; opens every limit, its reset, and the context window. */
 export function ThreadStatusPill({
   usage,
@@ -144,40 +207,7 @@ export function ThreadStatusPill({
   const gt = useGT();
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}:00Z`);
-  const resolved = resolveThreadDetailsLimits(
-    usage.providerInstanceId,
-    usage.model,
-    usage.providers,
-    usage.sources,
-    now,
-  );
-  const limits = [
-    ...(resolved?.kind === "pool"
-      ? resolved.windows.map((window) => ({
-          key: window.id,
-          label: window.label,
-          left: window.remainingPercent,
-          resetsAt: nextPoolReset(window, now)?.at ?? null,
-        }))
-      : resolved && limitsNotice(resolved.limits) === null
-        ? resolved.limits.windows.map((window) => ({
-            key: window.id,
-            label: window.label,
-            left: remainingPercent(window),
-            resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
-          }))
-        : []),
-    ...resolveThreadHttpQuotas(usage.providerInstanceId, usage.sources).map(({ key, window }) => ({
-      key,
-      label: window.label,
-      left: remainingPercent(window),
-      resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
-    })),
-  ];
-  const tightest = limits.reduce<(typeof limits)[number] | null>(
-    (lowest, limit) => (lowest === null || limit.left < lowest.left ? limit : lowest),
-    null,
-  );
+  const { limits, tightest } = resolveThreadStatusLimits(usage, now);
   const context = usage.contextWindow;
   if (cache === null && tightest === null) return null;
 

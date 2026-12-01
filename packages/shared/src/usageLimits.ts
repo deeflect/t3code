@@ -24,6 +24,88 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
+const CLAUDE_SCOPED_WINDOW_PREFIX = "seven_day_";
+const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+
+function bareModelId(model: string): string {
+  const normalized = model
+    .trim()
+    .toLowerCase()
+    .replace(/\[1m\]$/i, "")
+    .replace(/\([^)]*\)$/, "");
+  const slash = normalized.lastIndexOf("/");
+  return slash >= 0 ? normalized.slice(slash + 1) : normalized;
+}
+
+/** Whether a usage window governs the given model on its driver. */
+function usageWindowAppliesToModel(
+  driver: ServerProvider["driver"],
+  window: Pick<ServerProviderUsageWindow, "id" | "modelIds" | "providerIds">,
+  model: string | null | undefined,
+): boolean {
+  if (!model) return true;
+  if (window.modelIds !== undefined && !window.modelIds.includes(model)) return false;
+  if (window.providerIds !== undefined && !window.providerIds.includes(model.split("/")[0] ?? "")) {
+    return false;
+  }
+  const bare = bareModelId(model);
+  switch (driver) {
+    case "antigravity": {
+      const isGemini = bare.includes("gemini");
+      const isThirdParty = /^(claude|gpt|o[134])(?=$|[-_.])/.test(bare);
+      if (window.id.startsWith("gemini-")) return !isThirdParty;
+      if (window.id.startsWith("claude-gpt-")) return !isGemini;
+      return true;
+    }
+    case "claudeAgent":
+      if (window.id.startsWith(CLAUDE_SCOPED_WINDOW_PREFIX)) {
+        return scopeToken(bare).includes(window.id.slice(CLAUDE_SCOPED_WINDOW_PREFIX.length));
+      }
+      return true;
+    case "cursor": {
+      const isCursorModel = /^(auto|default|grok|composer)/i.test(bare);
+      if (window.id === "autoPercentUsed") return isCursorModel;
+      if (window.id === "apiPercentUsed") return !isCursorModel;
+      return true;
+    }
+    case "opencode":
+      return !window.id.startsWith("go_") || model.startsWith("opencode-go/");
+    default:
+      return true;
+  }
+}
+
+/** Windows that apply to `model` (hiding Cursor's combined total when its model bucket is present). */
+export function usageWindowsForModel<
+  W extends Pick<ServerProviderUsageWindow, "id" | "modelIds" | "providerIds">,
+>(
+  driver: ServerProvider["driver"],
+  windows: readonly W[],
+  model: string | null | undefined,
+): readonly W[] {
+  if (!model || windows.length === 0) return windows;
+  const matched = windows.filter((window) => usageWindowAppliesToModel(driver, window, model));
+  if (driver === "cursor" && matched.some((window) => window.id !== "totalPercentUsed")) {
+    return matched.filter((window) => window.id !== "totalPercentUsed");
+  }
+  return matched;
+}
+
+/** Extra-usage or credit-cap windows only take over once plan windows are absent or spent. */
+export function isOverflowUsageWindow(
+  driver: ServerProvider["driver"],
+  window: Pick<ServerProviderUsageWindow, "id">,
+  windows: readonly Pick<ServerProviderUsageWindow, "id">[],
+): boolean {
+  if (driver === "codex" && window.id === "individual") {
+    return windows.some((entry) => entry.id === "primary" || entry.id === "secondary");
+  }
+  if (driver === "claudeAgent" && window.id === "monthly_spend") {
+    return windows.some((entry) => entry.id === "five_hour" || entry.id === "seven_day");
+  }
+  return false;
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
@@ -41,27 +123,17 @@ export function exhaustedUsageWindow(
         !Number.isFinite(Date.parse(window.resetsAt)) ||
         Date.parse(window.resetsAt) > now),
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  if (model === undefined || !provider) return exhausted[0];
+  if (provider.driver === "cursor") {
+    const api = exhausted.find((window) => window.id === "apiPercentUsed");
+    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+    return /^(auto|default|grok|composer)/i.test(bareModelId(model)) ? auto && api : api;
   }
+  return exhausted.find(
+    (window) =>
+      usageWindowAppliesToModel(provider.driver, window, model) &&
+      !isOverflowUsageWindow(provider.driver, window, windows),
+  );
 }
 
 export function resolveNewThreadModelSelection(input: {

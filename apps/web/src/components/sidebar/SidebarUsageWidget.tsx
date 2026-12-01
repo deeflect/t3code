@@ -24,6 +24,23 @@ import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "../usage/usageProviders";
 
 function mainWindow(provider: ServerProvider): ServerProviderUsageWindow | undefined {
   const windows = provider.usageLimits?.windows ?? [];
+  // Prefer a provider's primary pool over model-specific or third-party add-on pools;
+  // those still appear as dots in the row and full bars in the popover.
+  if (provider.driver === "antigravity") {
+    const gemini =
+      windows.find((w) => w.id === "gemini-7d") ?? windows.find((w) => w.id === "gemini-5h");
+    if (gemini) return gemini;
+  }
+  if (provider.driver === "claudeAgent") {
+    const overall = windows.find((w) => w.id === "seven_day");
+    if (overall) return overall;
+  }
+  if (provider.driver === "cursor") {
+    const cursorPool =
+      windows.find((w) => w.id === "autoPercentUsed") ??
+      windows.find((w) => w.id === "totalPercentUsed");
+    if (cursorPool) return cursorPool;
+  }
   // The tightest weekly limit is the one that stops work first.
   const tightest = (kind: ServerProviderUsageWindow["kind"]) =>
     windows.filter((w) => w.kind === kind).toSorted((a, b) => b.usedPercent - a.usedPercent)[0];

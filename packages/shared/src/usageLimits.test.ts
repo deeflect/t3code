@@ -22,8 +22,10 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
+  isOverflowUsageWindow,
   paceOf,
   paceRemainingPercent,
+  usageWindowsForModel,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -179,6 +181,12 @@ describe("new thread model fallback", () => {
       ["opencode", "console-custom"],
     ],
     ["opencode", ["budget_all"], "opencode/model", false, undefined, []],
+    ["antigravity", ["claude-gpt-5h"], "gemini-4-neon", false, undefined, undefined],
+    ["antigravity", ["claude-gpt-5h"], "claude-opus-5-5", true, undefined, undefined],
+    ["antigravity", ["gemini-5h"], "claude-opus-5-5", false, undefined, undefined],
+    ["antigravity", ["gemini-5h"], "gemini-4-neon", true, undefined, undefined],
+    ["claudeAgent", ["seven_day_fable"], "claude-opus-5-5", false, undefined, undefined],
+    ["claudeAgent", ["seven_day_fable"], "claude-fable-5-2", true, undefined, undefined],
   ] as const)(
     "matches %s pools %s to %s",
     (driver, ids, model, usesFallback, modelIds, providerIds) => {
@@ -207,6 +215,61 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+  it("scopes model pools for antigravity, claude, cursor, and opencode", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const agyWindows = [
+      { id: "claude-gpt-5h" },
+      { id: "gemini-5h" },
+      { id: "claude-gpt-7d" },
+      { id: "gemini-7d" },
+    ];
+    expect(usageWindowsForModel(antigravity, agyWindows, "gemini-4-neon")).toEqual([
+      { id: "gemini-5h" },
+      { id: "gemini-7d" },
+    ]);
+    expect(usageWindowsForModel(antigravity, agyWindows, "claude-opus-5-5")).toEqual([
+      { id: "claude-gpt-5h" },
+      { id: "claude-gpt-7d" },
+    ]);
+    expect(usageWindowsForModel(antigravity, agyWindows, "gpt-oss-120b")).toEqual([
+      { id: "claude-gpt-5h" },
+      { id: "claude-gpt-7d" },
+    ]);
+    expect(usageWindowsForModel(antigravity, agyWindows, null)).toEqual(agyWindows);
+
+    const claude = ProviderDriverKind.make("claudeAgent");
+    const claudeWindows = [
+      { id: "five_hour" },
+      { id: "seven_day" },
+      { id: "seven_day_fable" },
+      { id: "monthly_spend" },
+    ];
+    expect(usageWindowsForModel(claude, claudeWindows, "claude-opus-5-5")).toEqual([
+      { id: "five_hour" },
+      { id: "seven_day" },
+      { id: "monthly_spend" },
+    ]);
+    expect(usageWindowsForModel(claude, claudeWindows, "claude-fable-5-2[1m]")).toEqual(
+      claudeWindows,
+    );
+    expect(isOverflowUsageWindow(claude, { id: "monthly_spend" }, claudeWindows)).toBe(true);
+    expect(isOverflowUsageWindow(claude, { id: "monthly_spend" }, [{ id: "monthly_spend" }])).toBe(
+      false,
+    );
+
+    const cursor = ProviderDriverKind.make("cursor");
+    const cursorWindows = [
+      { id: "totalPercentUsed" },
+      { id: "autoPercentUsed" },
+      { id: "apiPercentUsed" },
+    ];
+    expect(usageWindowsForModel(cursor, cursorWindows, "grok-4.7")).toEqual([
+      { id: "autoPercentUsed" },
+    ]);
+    expect(usageWindowsForModel(cursor, cursorWindows, "claude-opus-5-5")).toEqual([
+      { id: "apiPercentUsed" },
+    ]);
+  });
 });
 
 describe("pace", () => {
