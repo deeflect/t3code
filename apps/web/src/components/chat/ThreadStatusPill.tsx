@@ -45,6 +45,7 @@ const ESTIMATED_CACHE_BY_DRIVER: Readonly<
   opencode: { fadingAfterMs: 10 * 60_000, coldAfterMs: 60 * 60_000 },
   // shortcut: xAI publishes no fixed KV TTL and local ~/.grok has 0 multi-turn gaps; refine from herdr-trace turns.
   grok: { fadingAfterMs: 5 * 60_000, coldAfterMs: 60 * 60_000 },
+  cursor: { fadingAfterMs: 5 * 60_000, coldAfterMs: 60 * 60_000 },
 };
 
 export function resolveThreadPromptCache(input: {
