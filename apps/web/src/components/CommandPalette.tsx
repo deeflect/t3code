@@ -211,7 +211,6 @@ import {
   buildLinkedThreadActionItems,
   buildCommandPaletteRows,
   enumerateCommandPaletteItems,
-  newThreadNoProjectIndex,
   findHighlightedCommandPaletteItem,
   type CommandPaletteActionItem,
   type CommandPaletteOpenIntent,
@@ -1008,18 +1007,7 @@ function OpenCommandPaletteDialog(props: {
       });
       if (scratchTargetEnvironmentId === null) return projectItems;
 
-      const noProjectIndex = newThreadNoProjectIndex(
-        projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
-          isScratch: isScratchProject(
-            targetProject,
-            scratchWorkspaceRootFor(targetProject.environmentId),
-          ),
-          pinned: group.pinned,
-          isPreferred,
-        })),
-      );
       return [
-        ...projectItems.slice(0, noProjectIndex),
         {
           kind: "action" as const,
           value: NEW_THREAD_NO_PROJECT_VALUE,
@@ -1029,7 +1017,7 @@ function OpenCommandPaletteDialog(props: {
           shortcutCommand: "chat.newWithoutProject" as const,
           run: () => startScratchThread(scratchTargetEnvironmentId),
         },
-        ...projectItems.slice(noProjectIndex),
+        ...projectItems,
       ];
     })(),
     rowOrderKey("new-thread-in"),
