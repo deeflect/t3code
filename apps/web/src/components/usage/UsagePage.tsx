@@ -79,6 +79,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { UsageLimitsSection } from "./UsageLimits";
+import { UsageHarnessTraceSection } from "./UsageHarnessTraceSection";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
@@ -237,6 +238,14 @@ export function UsagePage() {
     (environment) => environment.canReadDiagnostics,
   );
 
+  const traceEnvironments = selectedEnvironments.filter(
+    ({ environmentId, canReadDiagnostics, isConnected }) =>
+      isConnected &&
+      canReadDiagnostics &&
+      presentations.get(environmentId)?.serverConfig?.environment.capabilities
+        .harnessTraceSummary === true,
+  );
+
   const updatePreferences = (patch: Partial<UsagePagePreferences>) => {
     const nextPreferences = { ...preferences, ...patch };
     setPreferences(nextPreferences);
@@ -329,6 +338,11 @@ export function UsagePage() {
     }
     refreshingRef.current = true;
     setIsRefreshing(true);
+    for (const { environmentId } of traceEnvironments) {
+      appAtomRegistry.refresh(
+        serverEnvironment.harnessTraceSummary({ environmentId, input: { days: windowDays } }),
+      );
+    }
     void refresh(nextWindow).finally(() => {
       refreshingRef.current = false;
       setIsRefreshing(false);
@@ -576,6 +590,16 @@ export function UsagePage() {
                 onSelectModel={selectUsageModel}
               />
             )}
+            {showingLimits
+              ? null
+              : traceEnvironments.map(({ environmentId, label }) => (
+                  <UsageHarnessTraceSection
+                    key={environmentId}
+                    environmentId={environmentId}
+                    days={windowDays}
+                    label={selectedEnvironments.length > 1 ? label : undefined}
+                  />
+                ))}
           </WorkspacePageContainer>
         </ScrollArea>
       </div>

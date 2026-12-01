@@ -1691,6 +1691,11 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    harnessTraceSummary: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:harness-trace-summary",
+      tag: WS_METHODS.serverGetHarnessTraceSummary,
+      staleTimeMs: 30_000,
+    }),
     // A cold transcript scan is measured in seconds, so keep the result around
     // long enough that switching windows or re-rendering does not rescan. With
     // nothing to show yet, the server's last scan answers first, then a plain
