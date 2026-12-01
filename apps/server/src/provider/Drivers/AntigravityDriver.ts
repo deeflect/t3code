@@ -40,7 +40,7 @@ import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
-  readAntigravityStatuslineLimits,
+  makeAntigravityUsageLimitsReader,
   readAntigravityUsageCommand,
 } from "./antigravityUsageLimits.ts";
 import {
@@ -644,26 +644,19 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
-    // Each read launches agy, so the snapshot refreshes share one for two minutes.
-    const liveUsageLimits = yield* installation
-      .resolve(settings.binaryPath, processEnvironment)
-      .pipe(
+    // Live quota launches `agy -p /usage` with browser suppression and auth-failure backoff.
+    const usageLimits = yield* makeAntigravityUsageLimitsReader({
+      userHome,
+      probe: installation.resolve(settings.binaryPath, processEnvironment).pipe(
         Effect.flatMap((executable) =>
           readAntigravityUsageCommand(executable.executablePath, processEnvironment),
         ),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.orElseSucceed(() => undefined),
-        Effect.cachedWithTTL("2 minutes"),
-      );
-    const usageLimits = liveUsageLimits.pipe(
-      Effect.filterOrElse(
-        (live) => live !== undefined,
-        () =>
-          readAntigravityStatuslineLimits(userHome).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-          ),
+        Effect.orElseSucceed(() => ({ status: "unavailable" as const })),
       ),
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     );
 
     const provider = yield* makeAntigravityProvider(settings, {
