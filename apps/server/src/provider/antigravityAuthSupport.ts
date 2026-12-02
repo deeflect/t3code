@@ -291,6 +291,26 @@ export function antigravityUsageEnvironment(
   };
 }
 
+/** When `agy` signed in via the OS keyring (macOS Keychain) with no token file on disk, run against the user's keyring. */
+export function antigravityKeychainUsageEnvironment(
+  baseEnv: NodeJS.ProcessEnv,
+  caBundlePath: string | undefined,
+) {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+  }
+  return {
+    ...environment,
+    ...(caBundlePath !== undefined &&
+    baseEnv.SSL_CERT_FILE === undefined &&
+    baseEnv.SSL_CERT_DIR === undefined
+      ? { SSL_CERT_FILE: caBundlePath }
+      : {}),
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  };
+}
+
 class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkError>()(
   "AntigravitySkillLinkError",
   { link: Schema.String, cause: Schema.Defect() },
