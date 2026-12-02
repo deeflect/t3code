@@ -54,7 +54,7 @@ function usageWindowAppliesToModel(
       const isGemini = bare.includes("gemini");
       const isThirdParty = /^(claude|gpt|o[134])(?=$|[-_.])/.test(bare);
       if (window.id.startsWith("gemini-")) return !isThirdParty;
-      if (window.id.startsWith("claude-gpt-")) return !isGemini;
+      if (window.id.startsWith("3p-") || window.id.startsWith("claude-gpt-")) return !isGemini;
       return true;
     }
     case "claudeAgent":

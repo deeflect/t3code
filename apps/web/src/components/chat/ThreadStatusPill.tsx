@@ -66,10 +66,10 @@ function ColdCache({ spelledOut }: { readonly spelledOut: boolean }) {
   return (
     <span
       className="flex items-center gap-1.5"
-      aria-label={gt("Cold", { $context: "the prompt cache has expired" })}
+      aria-label={gt({ context: "the prompt cache has expired" })`Cold`}
     >
       <SnowflakeIcon aria-hidden="true" className="size-3.5 text-muted-foreground/70" />
-      {spelledOut ? gt("Expired", { $context: "the prompt cache has expired" }) : null}
+      {spelledOut ? gt({ context: "the prompt cache has expired" })`Expired` : null}
     </span>
   );
 }
@@ -89,7 +89,7 @@ function ExactCacheWarmth({
   return (
     <span
       className="flex items-center gap-1.5"
-      aria-label={gt("Warm", { $context: "the prompt cache is still valid" })}
+      aria-label={gt({ context: "the prompt cache is still valid" })`Warm`}
     >
       <FlameIcon aria-hidden="true" className="size-3.5 text-success" />
       <span className="text-foreground tabular-nums">
@@ -116,8 +116,8 @@ function CacheWarmth({
   if (idle >= cache.coldAfterMs) return <ColdCache spelledOut={spelledOut} />;
   const fading = idle >= cache.fadingAfterMs;
   const label = fading
-    ? gt("Fading", { $context: "the prompt cache may have partly expired" })
-    : gt("Warm", { $context: "the prompt cache is still valid" });
+    ? gt({ context: "the prompt cache may have partly expired" })`Fading`
+    : gt({ context: "the prompt cache is still valid" })`Warm`;
   return (
     <span className="flex items-center gap-1.5" aria-label={label}>
       <FlameIcon
@@ -126,8 +126,8 @@ function CacheWarmth({
       />
       {spelledOut
         ? fading
-          ? gt("Likely fading", { $context: "estimated prompt cache state" })
-          : gt("Likely warm", { $context: "estimated prompt cache state" })
+          ? gt({ context: "estimated prompt cache state" })`Likely fading`
+          : gt({ context: "estimated prompt cache state" })`Likely warm`
         : null}
     </span>
   );
@@ -214,7 +214,7 @@ export function ThreadStatusPill({
   return (
     <Popover>
       <PopoverTrigger
-        aria-label={gt("Usage limits and prompt cache")}
+        aria-label={gt`Usage limits and prompt cache`}
         render={
           <button
             type="button"
@@ -241,9 +241,7 @@ export function ThreadStatusPill({
                 <span className="min-w-0 truncate font-medium text-foreground">{limit.label}</span>
                 {limit.resetsAt !== null && limit.resetsAt > now ? (
                   <span className="shrink-0 text-muted-foreground">
-                    {gt("resets in {duration}", {
-                      duration: formatDuration(limit.resetsAt - now, m),
-                    })}
+                    {gt`resets in ${{ duration: formatDuration(limit.resetsAt - now, m) }}`}
                   </span>
                 ) : null}
                 <span
@@ -252,7 +250,7 @@ export function ThreadStatusPill({
                     toneClass(limit.left),
                   )}
                 >
-                  {gt("{left}% left", { left: limit.left })}
+                  {gt`${{ left: limit.left }}% left`}
                 </span>
               </div>
               <UsageBar value={limit.left} tone={barTone(limit.left)} />
@@ -265,7 +263,7 @@ export function ThreadStatusPill({
             <div className="flex flex-col gap-1.5">
               <div className="flex items-baseline gap-2">
                 <span className="font-medium text-foreground">
-                  {gt("Context", { $context: "context window row label" })}
+                  {gt({ context: "context window row label" })`Context`}
                 </span>
                 <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">
                   {context.maxTokens != null && context.maxTokens > 0
@@ -283,7 +281,7 @@ export function ThreadStatusPill({
           ) : null}
           {cache !== null ? (
             <div className="flex items-center gap-2">
-              <span className="font-medium text-foreground">{gt("Prompt cache")}</span>
+              <span className="font-medium text-foreground">{gt`Prompt cache`}</span>
               <span className="ms-auto shrink-0 text-muted-foreground">
                 <CacheWarmth cache={cache} now={now} spelledOut />
               </span>
@@ -293,7 +291,7 @@ export function ThreadStatusPill({
             to="/usage"
             className="self-start rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
-            {gt("Open usage")}
+            {gt`Open usage`}
           </Link>
         </div>
       </PopoverPopup>

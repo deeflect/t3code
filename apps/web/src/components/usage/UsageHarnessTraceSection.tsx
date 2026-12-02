@@ -78,8 +78,8 @@ export function UsageHarnessTraceSection({
       </div>
       <div className="grid gap-x-8 gap-y-5 tabular-nums xl:grid-cols-2">
         <MetricsTable
-          title={gt("Cache efficiency")}
-          headers={[gt("Harness"), gt("Turns"), gt("Cache hit"), gt("Write tokens"), gt("Busts")]}
+          title={gt`Cache efficiency`}
+          headers={[gt`Harness`, gt`Turns`, gt`Cache hit`, gt`Write tokens`, gt`Busts`]}
           rows={data.harnesses.map((h) => [
             h.harness,
             count(h.turns),
@@ -89,8 +89,8 @@ export function UsageHarnessTraceSection({
           ])}
         />
         <MetricsTable
-          title={gt("Cache busts")}
-          headers={[gt("Reason"), gt("Busts"), gt("Write tokens"), gt("Share")]}
+          title={gt`Cache busts`}
+          headers={[gt`Reason`, gt`Busts`, gt`Write tokens`, gt`Share`]}
           rows={data.bustBreakdown.map((b) => [
             b.reason,
             count(b.count),
@@ -99,16 +99,16 @@ export function UsageHarnessTraceSection({
           ])}
         />
         <MetricsTable
-          title={gt("Top context-growing tools")}
-          headers={[gt("Tool"), gt("Calls"), gt("Added tokens")]}
+          title={gt`Top context-growing tools`}
+          headers={[gt`Tool`, gt`Calls`, gt`Added tokens`]}
           rows={data.topTools
             .slice(0, 5)
             .map((t) => [t.tool, count(t.calls), formatTokens(t.totalDeltaTok)])}
         />
         <div>
           <MetricsTable
-            title={gt("Most re-read files")}
-            headers={[gt("File"), gt("Reads"), gt("Added tokens")]}
+            title={gt`Most re-read files`}
+            headers={[gt`File`, gt`Reads`, gt`Added tokens`]}
             rows={namedReads
               .slice(0, 5)
               .map((r) => [r.basename ?? "", count(r.reads), formatTokens(r.totalDeltaTok)])}
@@ -122,13 +122,8 @@ export function UsageHarnessTraceSection({
         {friction && (
           <>
             <MetricsTable
-              title={gt("Session depth")}
-              headers={[
-                gt("Prior prompts"),
-                gt("Prompts"),
-                gt("Avg. uncached tokens"),
-                gt("Bust rate"),
-              ]}
+              title={gt`Session depth`}
+              headers={[gt`Prior prompts`, gt`Prompts`, gt`Avg. uncached tokens`, gt`Bust rate`]}
               rows={friction.sessionDepth.map((d) => [
                 d.depth.match(/\(([^)]+)\)/)?.[1] ?? d.depth,
                 count(d.prompts),
@@ -137,28 +132,28 @@ export function UsageHarnessTraceSection({
               ])}
             />
             <MetricsTable
-              title={gt("Permission stalls")}
-              headers={[gt("Harness"), gt("Tool"), gt("Requests"), gt("Avg. wait")]}
+              title={gt`Permission stalls`}
+              headers={[gt`Harness`, gt`Tool`, gt`Requests`, gt`Avg. wait`]}
               rows={friction.permissionRequests
                 .slice(0, 5)
                 .map((p) => [
                   p.harness,
                   p.tool,
                   count(p.requests),
-                  p.avgWaitS === null ? gt("Unknown") : gt("{seconds}s", { seconds: p.avgWaitS }),
+                  p.avgWaitS === null ? gt`Unknown` : gt`${{ seconds: p.avgWaitS }}s`,
                 ])}
             />
             <MetricsTable
-              title={gt("Prompt friction")}
-              headers={[gt("Prompts"), gt("Count"), gt("Uncached tokens")]}
+              title={gt`Prompt friction`}
+              headers={[gt`Prompts`, gt`Count`, gt`Uncached tokens`]}
               rows={[
                 [
-                  gt("Repeated"),
+                  gt`Repeated`,
                   count(friction.repeatedCount),
                   formatTokens(friction.repeatedTotalBurn),
                 ],
                 [
-                  gt("After interruption"),
+                  gt`After interruption`,
                   count(friction.afterInterruptCount),
                   formatTokens(friction.afterInterruptBurn),
                 ],
@@ -168,9 +163,7 @@ export function UsageHarnessTraceSection({
         )}
       </div>
       {stores && (
-        <p className="text-xs text-muted-foreground">
-          {gt("All-time store counts · {stores}", { stores })}
-        </p>
+        <p className="text-xs text-muted-foreground">{gt`All-time store counts · ${{ stores }}`}</p>
       )}
     </section>
   );

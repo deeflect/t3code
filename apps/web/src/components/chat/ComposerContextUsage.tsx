@@ -74,8 +74,8 @@ export function ComposerContextUsage(props: {
       <PopoverTrigger
         aria-label={
           used !== null
-            ? gt("Context: {used}% used", { used })
-            : gt("Context: {usedTokens} tokens used", { usedTokens })
+            ? gt`Context: ${{ used }}% used`
+            : gt`Context: ${{ usedTokens }} tokens used`
         }
         render={
           <button
@@ -97,7 +97,7 @@ export function ComposerContextUsage(props: {
         <div className="flex w-56 flex-col gap-2.5 text-xs">
           <div className="flex items-baseline gap-2">
             <span className="font-medium text-foreground">
-              {gt("Context", { $context: "context window row label" })}
+              {gt({ context: "context window row label" })`Context`}
             </span>
             <span className="ms-auto tabular-nums text-muted-foreground">
               {props.maxTokens !== null && props.maxTokens > 0
@@ -108,9 +108,7 @@ export function ComposerContextUsage(props: {
           {used !== null ? <UsageBar value={used} tone={tone} /> : null}
           <div className="flex items-center gap-2">
             {used !== null ? (
-              <span className="tabular-nums text-muted-foreground">
-                {gt("{used}% used", { used })}
-              </span>
+              <span className="tabular-nums text-muted-foreground">{gt`${{ used }}% used`}</span>
             ) : null}
             <span className="ms-auto">
               <PopoverClose
@@ -118,7 +116,7 @@ export function ComposerContextUsage(props: {
                 disabled={props.onCompact === null}
                 onClick={() => props.onCompact?.()}
               >
-                {gt("Compact", { $context: "button, compact the thread's context now" })}
+                {gt({ context: "button, compact the thread's context now" })`Compact`}
               </PopoverClose>
             </span>
           </div>

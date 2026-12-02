@@ -28,7 +28,8 @@ function mainWindow(provider: ServerProvider): ServerProviderUsageWindow | undef
   // those still appear as dots in the row and full bars in the popover.
   if (provider.driver === "antigravity") {
     const gemini =
-      windows.find((w) => w.id === "gemini-7d") ?? windows.find((w) => w.id === "gemini-5h");
+      windows.find((w) => w.id === "gemini-weekly" || w.id === "gemini-7d") ??
+      windows.find((w) => w.id === "gemini-5h");
     if (gemini) return gemini;
   }
   if (provider.driver === "claudeAgent") {
@@ -108,7 +109,7 @@ export const SidebarUsageWidget = memo(function SidebarUsageWidget() {
   };
 
   return (
-    <section aria-label={gt("Usage")} className="border-t border-border/60 pt-1">
+    <section aria-label={gt`Usage`} className="border-t border-border/60 pt-1">
       <div className="flex h-7 items-center justify-between px-2">
         <button
           type="button"
@@ -120,7 +121,7 @@ export const SidebarUsageWidget = memo(function SidebarUsageWidget() {
         <button
           type="button"
           disabled={refreshing || environmentId === null}
-          aria-label={refreshing ? gt("Refreshing usage...") : gt("Refresh usage")}
+          aria-label={refreshing ? gt`Refreshing usage...` : gt`Refresh usage`}
           className="inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
           onClick={handleRefresh}
         >
@@ -251,7 +252,7 @@ export const SidebarUsageWidget = memo(function SidebarUsageWidget() {
                       {instanceCredits > 0 ? (
                         <div className="flex items-center gap-1.5 pt-0.5 text-3xs text-muted-foreground">
                           <HourglassIcon className="size-3 shrink-0" />
-                          <span>{gt("{count} free resets", { count: instanceCredits })}</span>
+                          <span>{gt`${{ count: instanceCredits }} free resets`}</span>
                         </div>
                       ) : null}
                     </div>
