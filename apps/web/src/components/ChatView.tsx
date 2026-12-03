@@ -64,6 +64,7 @@ import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
+import { resumeCompactionBannerItem } from "./chat/ComposerResumeCompaction";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import { cancelHeldComposerSend, useComposerSendHeld } from "./chat/preparingComposerImages";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
@@ -2989,6 +2990,20 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionPending && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
+    const resumeCompactionItems =
+      resumeCompactionTokens !== null &&
+      !keepFullHistory &&
+      activePendingApproval === null &&
+      pendingUserInputs.length === 0 &&
+      !queuedRunEdit.isEditing
+        ? [
+            resumeCompactionBannerItem(
+              resumeCompactionTokens,
+              toggleKeepFullHistoryStable,
+              messages,
+            ),
+          ]
+        : [];
     const heldSendItems = composerSendHeld
       ? [
           heldComposerSendBannerItem(
@@ -3006,6 +3021,7 @@ export default function ChatView(props: ChatViewProps) {
         ...usageLimitsItems,
         ...projectCloneItems,
         ...freshSessionItems,
+        ...resumeCompactionItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
@@ -3019,6 +3035,7 @@ export default function ChatView(props: ChatViewProps) {
       ...usageLimitsItems,
       ...projectCloneItems,
       ...freshSessionItems,
+      ...resumeCompactionItems,
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,

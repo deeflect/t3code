@@ -740,7 +740,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       <ComposerInlineControl
         size={usesLargeControls ? "large" : "regular"}
         icon="arrow.down.right.and.arrow.up.left"
-        label={compactTokens}
+        label={
+          compactBeforeSend.keepFullHistory
+            ? gt({
+                context: "keep full history instead of compacting",
+              })`Keep ${{ tokens: compactTokens }}`
+            : gt({
+                context: "verb, compact history before sending",
+              })`Compact ${{ tokens: compactTokens }}`
+        }
         selected={!compactBeforeSend.keepFullHistory}
         showChevron={false}
         disabled={!props.canOperateThread}

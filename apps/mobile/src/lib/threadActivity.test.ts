@@ -173,6 +173,11 @@ it("shows a compact command as one mobile divider before, during, and after comp
     );
     const rows = present([prompt, compaction]);
     expect(rows.map((entry) => entry.type)).toEqual(["activity-group"]);
+    if (status === "running") {
+      expect(
+        threadFeedCompactionLabels(buildThreadFeed([prompt, compaction])).get(rows[0]!.id),
+      ).toMatchObject({ compacting: "Compacting stale context before sending…" });
+    }
     expect(
       rows[0]?.type === "activity-group" ? rows[0].activities[0]?.projectedItem.item : null,
     ).toMatchObject({ type: "compaction", status });

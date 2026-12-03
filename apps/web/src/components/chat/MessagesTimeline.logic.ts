@@ -586,6 +586,7 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+      compactingBeforeSend?: true;
     }
   | {
       kind: "thinking";
@@ -1937,6 +1938,7 @@ export function deriveMessagesTimelineRows(
         input.activeTurnStartedAt ??
         null,
       ...(activeCompactionRunId !== null ? { compacting: true as const } : {}),
+      ...(compactsOnReturn ? { compactingBeforeSend: true as const } : {}),
     });
   };
   let hasActivityRow = false;
@@ -2846,10 +2848,14 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
   switch (a.kind) {
-    case "working":
+    case "working": {
+      const bt = b as typeof a;
       return (
-        a.createdAt === (b as typeof a).createdAt && a.compacting === (b as typeof a).compacting
+        a.createdAt === bt.createdAt &&
+        a.compacting === bt.compacting &&
+        a.compactingBeforeSend === bt.compactingBeforeSend
       );
+    }
     case "thinking": {
       const bt = b as typeof a;
       return (

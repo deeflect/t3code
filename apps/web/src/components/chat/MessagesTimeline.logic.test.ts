@@ -704,7 +704,11 @@ describe("deriveMessagesTimelineRows", () => {
         },
         "Auto-compacted before cache expiry",
       ],
-      ["onReturn", { kind: "working", compacting: true }, "Context compacted before sending"],
+      [
+        "onReturn",
+        { kind: "working", compacting: true, compactingBeforeSend: true },
+        "Context compacted before sending",
+      ],
       [undefined, { kind: "context-compaction", active: true }, undefined],
     ] as const) {
       const prompt = compactPrompt(reason);
@@ -960,9 +964,11 @@ describe("deriveMessagesTimelineRows", () => {
       const rows = rowsFor(status);
       return rows.slice(rows.findIndex((row) => row.id.includes("live-user")) + 1);
     };
-    expect(liveRows("running")).toMatchObject([
+    const runningRows = liveRows("running");
+    expect(runningRows).toMatchObject([
       { kind: "working", compacting: true, createdAt: DateTime.formatIso(compactionStartedAt) },
     ]);
+    expect(runningRows[0]).not.toHaveProperty("compactingBeforeSend");
     expect(liveRows("completed")).toMatchObject([
       { kind: "context-compaction", title: "Context compacted after 1h 5m idle" },
     ]);

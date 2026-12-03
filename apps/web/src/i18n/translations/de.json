@@ -2575,7 +2575,7 @@
   "62d0b7045746d0a3": "Zeit und Status",
   "064952735a6b1186": "Abstand",
   "df4fdf30955a7955": "Wird komprimiert, bevor der Cache abläuft…",
-  "01072a167f10eb08": "Wird komprimiert…",
+  "5b5adb84e5606528": "Veralteter Kontext wird vor dem Senden komprimiert…",
   "cd7b04b6cf312a8e": "Vor Ablauf des Caches automatisch komprimiert",
   "29996e99c60908c9": "Kontext vor dem Senden komprimiert",
   "b4dc01021faf4127": "Verknüpfe diese Umgebung mit T3 Connect, um eine öffentliche URL zu erhalten.",
@@ -9485,6 +9485,13 @@
   "71469d9788f25f92": "Klicken, um den vollständigen Verlauf zu behalten",
   "5ee0a4ddf93a60c6": "Behalten",
   "5f99025eb98f010d": "Komprimieren",
+  "bb9da15facc27b2b": [
+    "Der Prompt-Cache ist abgelaufen. Vor dem Senden der nächsten Nachricht werden ",
+    ["tokens"],
+    " Token komprimiert."
+  ],
+  "a66ce4cd67823b68": "Deine Nachricht wird direkt nach der Komprimierung gesendet.",
+  "65c0c8d37de17357": "Vollständigen Verlauf behalten",
   "10365074973908d6": "Spracheingabe fehlgeschlagen",
   "0c9a4cf1a81a384e": ["Modell wird heruntergeladen ", ["percent"], " %"],
   "b40f317a248dc666": "Aufnahme",
@@ -10919,6 +10926,13 @@
   ],
   "90e4f528f3f30fc2": "Arbeitet...",
   "6f4b0e797341e214": "Einrichtung im Hintergrund",
+  "4e8e7a28997f90f0": [
+    "Veralteter Kontext wird vor dem Senden komprimiert · ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
   "e81927b01b8b505c": [
     "Komprimiert seit ",
     {
@@ -10926,6 +10940,7 @@
       "i": 1
     }
   ],
+  "7c426835e8c86739": "Veralteter Kontext wird vor dem Senden komprimiert…",
   "e9b38212eb281365": "Wird komprimiert…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Aufwand",

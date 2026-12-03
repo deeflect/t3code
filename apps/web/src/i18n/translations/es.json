@@ -2560,7 +2560,7 @@
   "62d0b7045746d0a3": "Hora y estado",
   "064952735a6b1186": "Espaciador",
   "df4fdf30955a7955": "Compactando antes de que caduque la caché…",
-  "01072a167f10eb08": "Compactando…",
+  "5b5adb84e5606528": "Compactando el contexto obsoleto antes de enviar…",
   "cd7b04b6cf312a8e": "Compactado automáticamente antes de que caducara la caché",
   "29996e99c60908c9": "Contexto compactado antes de enviar",
   "b4dc01021faf4127": "Vincula este entorno a T3 Connect para tener una URL pública.",
@@ -9396,6 +9396,13 @@
   "71469d9788f25f92": "Clic para conservar todo el historial",
   "5ee0a4ddf93a60c6": "Conservar",
   "5f99025eb98f010d": "Compactar",
+  "bb9da15facc27b2b": [
+    "La caché del prompt ha caducado. Se compactarán ",
+    ["tokens"],
+    " tokens antes de enviar el siguiente mensaje."
+  ],
+  "a66ce4cd67823b68": "Tu mensaje se enviará en cuanto termine la compactación.",
+  "65c0c8d37de17357": "Conservar todo el historial",
   "10365074973908d6": "Falló la entrada de voz",
   "0c9a4cf1a81a384e": ["Descargando el modelo ", ["percent"], " %"],
   "b40f317a248dc666": "Grabando",
@@ -10785,6 +10792,13 @@
   ],
   "90e4f528f3f30fc2": "Trabajando...",
   "6f4b0e797341e214": "Configuración en segundo plano",
+  "4e8e7a28997f90f0": [
+    "Compactando el contexto obsoleto antes de enviar · ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
   "e81927b01b8b505c": [
     "Compactando durante ",
     {
@@ -10792,6 +10806,7 @@
       "i": 1
     }
   ],
+  "7c426835e8c86739": "Compactando el contexto obsoleto antes de enviar…",
   "e9b38212eb281365": "Compactando…",
   "a78b9776c0784943": "Agente",
   "4a6f2a7f22f6edd4": "Esfuerzo",

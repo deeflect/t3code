@@ -45,23 +45,25 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 }));
 
 const CLAUDE = ProviderInstanceId.make("claudeAgent");
-const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const COMPACTABLE_CODEX = { ...CODEX_PROVIDER, slashCommands: [{ name: "compact" }] };
+const bannerTitle = "Prompt cache expired: next message compacts 250k tokens first";
 
-/** A Claude thread whose 250k-token context went cold long ago, with its native thread kept for handoff. */
-function coldClaudeThread(threadId = "thread-claude") {
+function coldThread(provider: typeof CLAUDE_PROVIDER, threadId: string) {
+  const instanceId = ProviderInstanceId.make(provider.instanceId);
+  const driver = ProviderDriverKind.make(provider.driver);
   const thread = threadWithHistory(threadId, 3, {
-    instanceId: CLAUDE,
-    model: "claude-opus-4-6",
+    instanceId,
+    model: provider.models[0]!.slug,
   });
   const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
   const providerThread: OrchestrationV2ProviderThread = {
-    id: ProviderThreadId.make("provider-thread-claude"),
-    driver: CLAUDE_DRIVER,
-    providerInstanceId: CLAUDE,
+    id: ProviderThreadId.make(`provider-${threadId}`),
+    driver,
+    providerInstanceId: instanceId,
     providerSessionId: null,
     appThreadId: thread.id,
     ownerNodeId: null,
-    nativeThreadRef: { driver: CLAUDE_DRIVER, nativeId: "native-claude", strength: "strong" },
+    nativeThreadRef: { driver, nativeId: `native-${threadId}`, strength: "strong" },
     nativeConversationHeadRef: null,
     status: "idle",
     firstRunOrdinal: 1,
@@ -79,10 +81,10 @@ function coldClaudeThread(threadId = "thread-claude") {
 }
 
 it("sends a Codex follow-up on a cold Claude thread without compacting first", async () => {
-  const thread = coldClaudeThread();
+  const thread = coldThread(CLAUDE_PROVIDER, "thread-claude-handoff");
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
-    providers: [CLAUDE_PROVIDER, CODEX_PROVIDER],
+    providers: [CLAUDE_PROVIDER, COMPACTABLE_CODEX],
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -99,6 +101,7 @@ it("sends a Codex follow-up on a cold Claude thread without compacting first", a
   await expect.element(page.getByText(`Answer 2 for ${thread.id}.`)).toBeVisible();
   const compactAndSend = page.getByRole("button", { name: "Compact and send" });
   await expect.element(compactAndSend).toBeVisible();
+  await expect.element(page.getByText(bannerTitle)).toBeVisible();
 
   await page.getByRole("button", { name: "Claude Opus 4.6", exact: true }).click();
   // The picker lists only the active provider's models until you search.
@@ -106,6 +109,7 @@ it("sends a Codex follow-up on a cold Claude thread without compacting first", a
   await page.getByRole("option", { name: "GPT-5.4", exact: false }).click();
   await expect.element(page.getByRole("button", { name: "GPT-5.4", exact: true })).toBeVisible();
   await expect.element(compactAndSend).not.toBeInTheDocument();
+  await expect.element(page.getByText(bannerTitle)).not.toBeInTheDocument();
   // Picking a model leaves the composer's settings menu open.
   await userEvent.keyboard("{Escape}");
 
@@ -125,47 +129,61 @@ it("sends a Codex follow-up on a cold Claude thread without compacting first", a
   expect(messages()).toEqual([sent]);
 });
 
-it("drops the compact offer on a cold Claude thread while /clear is armed", async () => {
-  // At phone width, dismissing the fresh-session notice collapses the composer and hides the chip.
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(1280, 800);
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  // The first test's model pick stays on thread-claude's draft, so this one uses its own thread.
-  const thread = coldClaudeThread("thread-claude-cleared");
-  using _environment = installFakeEnvironment([thread], { providers: [CLAUDE_PROVIDER] });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  await expect.element(page.getByText(`Answer 2 for ${thread.id}.`)).toBeVisible();
-  const chip = page.getByRole("button", { name: "Compact 250k tokens of history before sending" });
-  const compactAndSend = page.getByRole("button", { name: "Compact and send" });
-  await expect.element(chip).toBeVisible();
-  await expect.element(compactAndSend).toBeVisible();
+it.each([CLAUDE_PROVIDER, COMPACTABLE_CODEX])(
+  "toggles the compact offer on a cold $driver thread and hides it while /clear is armed",
+  async (provider) => {
+    // At phone width, dismissing the fresh-session notice collapses the composer and hides the chip.
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1280, 800);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = coldThread(provider, `thread-${provider.driver}-clear`);
+    using _environment = installFakeEnvironment([thread], { providers: [provider] });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 2 for ${thread.id}.`)).toBeVisible();
+    const chip = page.getByRole("button", {
+      name: "Compact 250k tokens of history before sending",
+    });
+    const compactAndSend = page.getByRole("button", { name: "Compact and send" });
+    const banner = page.getByText(bannerTitle);
+    await expect.element(banner).toBeVisible();
+    await page.getByRole("button", { name: "Keep full history", exact: true }).click();
+    await expect.element(banner).not.toBeInTheDocument();
+    await expect.element(chip.getByText("Keep", { exact: true })).toBeVisible();
+    await expect.element(chip).toHaveAttribute("aria-pressed", "false");
+    await chip.click();
+    await expect.element(banner).toBeVisible();
+    await expect.element(chip).toBeVisible();
+    await expect.element(compactAndSend).toBeVisible();
 
-  const editor = page.getByTestId("composer-editor");
-  await userEvent.click(editor);
-  await userEvent.type(editor, "/clear");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByText("Your next message starts a fresh session")).toBeVisible();
-  await expect.element(chip).not.toBeInTheDocument();
-  await expect.element(compactAndSend).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Submit message" })).toBeVisible();
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await userEvent.type(editor, "/clear");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByText("Your next message starts a fresh session")).toBeVisible();
+    await expect.element(banner).not.toBeInTheDocument();
+    await expect.element(chip).not.toBeInTheDocument();
+    await expect.element(compactAndSend).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Submit message" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Keep the current session" }).click();
-  await expect.element(chip).toBeVisible();
-  await expect.element(compactAndSend).toBeVisible();
-});
+    await page.getByRole("button", { name: "Keep the current session" }).click();
+    await expect.element(banner).toBeVisible();
+    await expect.element(chip).toBeVisible();
+    await expect.element(compactAndSend).toBeVisible();
+  },
+);
 
 it("/compact stays in the slash menu while a turn runs, since a typed command queues", async () => {
   const history = threadWithHistory("compact-mid-turn", 2, {

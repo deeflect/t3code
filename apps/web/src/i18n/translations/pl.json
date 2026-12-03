@@ -3194,7 +3194,7 @@
   "62d0b7045746d0a3": "Czas i status",
   "064952735a6b1186": "Odstęp",
   "df4fdf30955a7955": "Kompaktowanie przed wygaśnięciem cache…",
-  "01072a167f10eb08": "Kompaktowanie…",
+  "5b5adb84e5606528": "Kompaktowanie nieaktualnego kontekstu przed wysłaniem…",
   "cd7b04b6cf312a8e": "Automatycznie skompaktowano przed wygaśnięciem cache",
   "29996e99c60908c9": "Kontekst skompaktowano przed wysłaniem",
   "b4dc01021faf4127": "Powiąż to środowisko z T3 Connect, aby uzyskać publiczny adres URL.",
@@ -10343,6 +10343,13 @@
   "71469d9788f25f92": "Kliknij, aby zachować pełną historię",
   "5ee0a4ddf93a60c6": "Zachowaj",
   "5f99025eb98f010d": "Skompaktuj",
+  "bb9da15facc27b2b": [
+    "Pamięć podręczna promptu wygasła. Przed wysłaniem następnej wiadomości nastąpi kompaktowanie ",
+    ["tokens"],
+    " tokenów."
+  ],
+  "a66ce4cd67823b68": "Wiadomość zostanie wysłana zaraz po zakończeniu kompaktowania.",
+  "65c0c8d37de17357": "Zachowaj całą historię",
   "10365074973908d6": "Wprowadzanie głosowe nie powiodło się",
   "0c9a4cf1a81a384e": ["Pobieranie modelu ", ["percent"], "%"],
   "b40f317a248dc666": "Nagrywanie",
@@ -11768,6 +11775,13 @@
   ],
   "90e4f528f3f30fc2": "Działa...",
   "6f4b0e797341e214": "Konfiguracja w tle",
+  "4e8e7a28997f90f0": [
+    "Kompaktowanie nieaktualnego kontekstu przed wysłaniem · ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
   "e81927b01b8b505c": [
     "Kompaktuje od ",
     {
@@ -11775,6 +11789,7 @@
       "i": 1
     }
   ],
+  "7c426835e8c86739": "Kompaktowanie nieaktualnego kontekstu przed wysłaniem…",
   "e9b38212eb281365": "Kompaktowanie…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Wysiłek",

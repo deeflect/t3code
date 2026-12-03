@@ -351,7 +351,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
-    <CompactingLabel createdAt={row.createdAt} />
+    <CompactingLabel createdAt={row.createdAt} beforeSend={row.compactingBeforeSend === true} />
   ) : row.createdAt ? (
     <T>
       Working for <WorkingTimer createdAt={row.createdAt} />
@@ -414,16 +414,30 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
   );
 }
 
-function CompactingLabel({ createdAt }: { createdAt: string | null }) {
+function CompactingLabel({
+  createdAt,
+  beforeSend,
+}: {
+  createdAt: string | null;
+  beforeSend: boolean;
+}) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <Minimize2Icon aria-hidden="true" className="size-3" />
       {createdAt ? (
         <span>
-          <T>
-            Compacting for <WorkingTimer createdAt={createdAt} />
-          </T>
+          {beforeSend ? (
+            <T>
+              Compacting stale context before sending · <WorkingTimer createdAt={createdAt} />
+            </T>
+          ) : (
+            <T>
+              Compacting for <WorkingTimer createdAt={createdAt} />
+            </T>
+          )}
         </span>
+      ) : beforeSend ? (
+        <T>Compacting stale context before sending…</T>
       ) : (
         <T>Compacting…</T>
       )}

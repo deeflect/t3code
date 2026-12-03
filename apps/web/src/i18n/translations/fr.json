@@ -2569,7 +2569,7 @@
   "62d0b7045746d0a3": "Heure et statut",
   "064952735a6b1186": "Espace",
   "df4fdf30955a7955": "Compactage avant l’expiration du cache…",
-  "01072a167f10eb08": "Compactage…",
+  "5b5adb84e5606528": "Compactage du contexte obsolète avant l’envoi…",
   "cd7b04b6cf312a8e": "Compacté automatiquement avant l’expiration du cache",
   "29996e99c60908c9": "Contexte compacté avant l’envoi",
   "b4dc01021faf4127": "Associez cet environnement à T3 Connect pour obtenir une URL publique.",
@@ -9466,6 +9466,13 @@
   "71469d9788f25f92": "Cliquez pour garder tout l’historique",
   "5ee0a4ddf93a60c6": "Garder",
   "5f99025eb98f010d": "Compacter",
+  "bb9da15facc27b2b": [
+    "Le cache du prompt a expiré. Les ",
+    ["tokens"],
+    " tokens seront compactés avant l’envoi du prochain message."
+  ],
+  "a66ce4cd67823b68": "Votre message sera envoyé dès la fin du compactage.",
+  "65c0c8d37de17357": "Garder tout l’historique",
   "10365074973908d6": "Échec de la saisie vocale",
   "0c9a4cf1a81a384e": ["Téléchargement du modèle ", ["percent"], " %"],
   "b40f317a248dc666": "Enregistrement",
@@ -10862,6 +10869,13 @@
   ],
   "90e4f528f3f30fc2": "Travail en cours...",
   "6f4b0e797341e214": "Configuration en arrière-plan",
+  "4e8e7a28997f90f0": [
+    "Compactage du contexte obsolète avant l’envoi · ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
   "e81927b01b8b505c": [
     "Compactage depuis ",
     {
@@ -10869,6 +10883,7 @@
       "i": 1
     }
   ],
+  "7c426835e8c86739": "Compactage du contexte obsolète avant l’envoi…",
   "e9b38212eb281365": "Compactage…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Effort",

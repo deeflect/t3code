@@ -2524,7 +2524,7 @@
   "62d0b7045746d0a3": "Time and status",
   "064952735a6b1186": "Spacer",
   "df4fdf30955a7955": "Compacting before the cache expires…",
-  "01072a167f10eb08": "Compacting…",
+  "5b5adb84e5606528": "Compacting stale context before sending…",
   "cd7b04b6cf312a8e": "Auto-compacted before cache expiry",
   "29996e99c60908c9": "Context compacted before sending",
   "b4dc01021faf4127": "Link this environment to T3 Connect for a public URL.",
@@ -9241,6 +9241,9 @@
   "71469d9788f25f92": "Click to keep full history",
   "5ee0a4ddf93a60c6": "Keep",
   "5f99025eb98f010d": "Compact",
+  "bb9da15facc27b2b": ["Prompt cache expired: next message compacts ", ["tokens"], " tokens first"],
+  "a66ce4cd67823b68": "Your message sends right after compaction finishes.",
+  "65c0c8d37de17357": "Keep full history",
   "10365074973908d6": "Voice input failed",
   "0c9a4cf1a81a384e": ["Downloading model ", ["percent"], "%"],
   "b40f317a248dc666": "Recording",
@@ -10624,6 +10627,13 @@
   ],
   "90e4f528f3f30fc2": "Working...",
   "6f4b0e797341e214": "Background setup",
+  "4e8e7a28997f90f0": [
+    "Compacting stale context before sending · ",
+    {
+      "t": "WorkingTimer",
+      "i": 1
+    }
+  ],
   "e81927b01b8b505c": [
     "Compacting for ",
     {
@@ -10631,6 +10641,7 @@
       "i": 1
     }
   ],
+  "7c426835e8c86739": "Compacting stale context before sending…",
   "e9b38212eb281365": "Compacting…",
   "a78b9776c0784943": "Agent",
   "4a6f2a7f22f6edd4": "Effort",
