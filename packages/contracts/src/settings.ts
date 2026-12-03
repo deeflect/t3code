@@ -1808,7 +1808,8 @@ export const resolveIdleCompaction = (
   const instance = Object.hasOwn(settings.providerInstances, instanceId)
     ? settings.providerInstances[instanceId]
     : undefined;
-  const override = decodeClaudeSettings(instance?.config ?? {}).pipe(
+  if (instance?.driver !== "claudeAgent") return globalIdleCompaction(settings);
+  const override = decodeClaudeSettings(instance.config ?? {}).pipe(
     Option.map((config) => config.idleCompaction),
     Option.getOrElse(() => "default" as const),
   );

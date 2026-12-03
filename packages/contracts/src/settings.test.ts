@@ -273,6 +273,14 @@ describe("custom model settings", () => {
 });
 
 describe("resolveIdleCompaction", () => {
+  it.each(["antigravity", "codex"])("inherits the environment mode for a %s instance", (driver) => {
+    const settings = decodeServerSettings({
+      idleCompaction: "onReturn",
+      providerInstances: { work: { driver, config: { idleCompaction: "off" } } },
+    });
+    expect(resolveIdleCompaction(settings, ProviderInstanceId.make("work"))).toBe("onReturn");
+  });
+
   it("lets a Claude instance override the global default", () => {
     const settings = decodeServerSettings({
       idleCompaction: "off",

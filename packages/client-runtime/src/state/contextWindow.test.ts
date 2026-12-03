@@ -22,6 +22,7 @@ const claude = ProviderInstanceId.make("claudeAgent");
 const claudeWork = ProviderInstanceId.make("claude_work");
 const claudeOtherHome = ProviderInstanceId.make("claude_other_home");
 const codex = ProviderInstanceId.make("codex");
+const antigravity = ProviderInstanceId.make("agy_work");
 const lastTurnAt = "2026-10-30T14:23:02.000Z";
 const returnedAt = "2026-10-30T23:03:21.000Z";
 
@@ -46,15 +47,18 @@ function sendInput(
   } = {},
 ) {
   const source = overrides.source ?? claude;
+  const modelFor = (instance: ProviderInstanceId) =>
+    instance === codex ? "gpt-5.4" : instance === antigravity ? "gemini-3-pro" : "claude-opus-4-6";
   const sourceSelection = {
     instanceId: source,
-    model: source === codex ? "gpt-5.4" : "claude-opus-4-6",
+    model: modelFor(source),
   };
   const providers = [
     { instanceId: claude, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeWork, driver: "claudeAgent", groupKey: "claude:~/.claude" },
     { instanceId: claudeOtherHome, driver: "claudeAgent", groupKey: "claude:~/.claude-other" },
     { instanceId: codex, driver: "codex", groupKey: "codex:~/.codex" },
+    { instanceId: antigravity, driver: "antigravity", groupKey: "antigravity:work" },
   ].map(({ instanceId, driver, groupKey }) => ({
     instanceId,
     driver: ProviderDriverKind.make(driver),
@@ -171,7 +175,7 @@ function sendInput(
     visibleTurnItems: visibleTurnItems as never,
     selection: {
       instanceId: selected,
-      model: selected === codex ? "gpt-5.4" : "claude-opus-4-6",
+      model: modelFor(selected),
     },
     providers,
     settings: { ...DEFAULT_SERVER_SETTINGS, ...overrides.settings },
@@ -216,7 +220,6 @@ describe("compactBeforeSendTokens", () => {
       },
       expected: false,
     },
-    { name: "on a Codex thread", source: codex, selected: codex, expected: false },
     {
       name: "after switching a stale Codex thread to Claude",
       source: codex,
@@ -261,4 +264,37 @@ describe("compactBeforeSendTokens", () => {
       expected ? 293_611 : null,
     );
   });
+
+  it.each([
+    { driver: "claudeAgent", source: claude, tokens: 200_000, minutes: 70 },
+    { driver: "antigravity", source: antigravity, tokens: 250_000, minutes: 10 },
+    { driver: "codex", source: codex, tokens: 250_000, minutes: 20 },
+  ])(
+    "uses the $driver token threshold and cache window on return",
+    ({ driver, source, tokens, minutes }) => {
+      const input = {
+        source,
+        selected: source,
+        usedTokens: tokens,
+        dismissed: driver !== "claudeAgent",
+        settings: {
+          idleCompaction: "onReturn" as const,
+          providerInstances: { [source]: { driver: ProviderDriverKind.make(driver), config: {} } },
+        },
+      };
+      const at = (idleMs: number) =>
+        DateTime.formatIso(DateTime.makeUnsafe(Date.parse(lastTurnAt) + idleMs));
+      const offer = (overrides: Parameters<typeof sendInput>[0]) =>
+        compactBeforeSendTokens(sendInput({ ...input, ...overrides }));
+      const fallback = minutes * 60_000;
+      expect(offer({ now: at(fallback - 1) })).toBeNull();
+      expect(offer({ now: at(fallback) })).toBe(tokens);
+      expect(offer({ usedTokens: tokens - 1 })).toBeNull();
+      expect(offer({ promptCacheTtlMs: 60_000, now: at(60_000) })).toBe(tokens);
+      expect(offer({ promptCacheTtlMs: fallback + 1, now: at(fallback) })).toBeNull();
+      expect(offer({ settings: { ...input.settings, idleCompaction: "beforeCacheExpires" } })).toBe(
+        driver === "claudeAgent" ? tokens : null,
+      );
+    },
+  );
 });

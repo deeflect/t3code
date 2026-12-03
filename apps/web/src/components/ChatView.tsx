@@ -88,7 +88,6 @@ import {
   type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
-  ProviderInstanceId,
   type ServerProvider,
   type ScopedThreadRef,
   type ThreadId,
@@ -1985,14 +1984,16 @@ export default function ChatView(props: ChatViewProps) {
       false,
       Schema.Boolean,
     );
-  const nativeResumeCompactionDismissed = hasDismissedResumeCompaction(
-    (serverProjection?.runtimeRequests ?? [])
-      .filter((request) => request.kind === "user_input" && request.status === "resolved")
-      .map((request) => ({
-        kind: "user-input.resolved",
-        payload: { answers: request.answers },
-      })),
-  );
+  const nativeResumeCompactionDismissed =
+    selectedProvider === "claudeAgent" &&
+    hasDismissedResumeCompaction(
+      (serverProjection?.runtimeRequests ?? [])
+        .filter((request) => request.kind === "user_input" && request.status === "resolved")
+        .map((request) => ({
+          kind: "user-input.resolved",
+          payload: { answers: request.answers },
+        })),
+    );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- persists the server-reported resume compaction dismissal to localStorage
   useEffect(() => {
     if (nativeResumeCompactionDismissed && !resumeCompactionPermanentlyDismissed) {
@@ -2831,17 +2832,15 @@ export default function ChatView(props: ChatViewProps) {
     activeContextWindow &&
     pendingHandoff === null &&
     !freshSessionPending &&
-    resolveIdleCompaction(
-      settings,
-      activeProviderInstanceId ?? ProviderInstanceId.make("claudeAgent"),
-    ) !== "off" &&
-    !resumeCompactionPermanentlyDismissed &&
+    activeProviderInstanceId !== null &&
+    (selectedProvider !== "claudeAgent" || !resumeCompactionPermanentlyDismissed) &&
     !nativeResumeCompactionDismissed &&
     !compactDisabled &&
     !hasHeldQueuedRuns &&
     multipleModelSelections === null &&
     shouldOfferResumeCompaction({
       provider: selectedProvider,
+      mode: resolveIdleCompaction(settings, activeProviderInstanceId),
       usedTokens: activeContextWindow.usedTokens,
       updatedAt: activeContextWindow.updatedAt,
       promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,

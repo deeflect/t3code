@@ -1,5 +1,6 @@
 import {
   resolveIdleCompaction,
+  type IdleCompactionMode,
   type ModelSelection,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ProviderTurnTokenUsage,
@@ -18,8 +19,11 @@ import * as DateTime from "effect/DateTime";
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
-// Fallback TTL: Claude's 1h cache plus slack.
-const CLAUDE_RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
+const resumeCompactionThresholds = new Map([
+  ["claudeAgent", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 70 * 60_000 }],
+  ["antigravity", { minTokens: 250_000, fallbackMs: 10 * 60_000 }],
+  ["codex", { minTokens: 250_000, fallbackMs: 20 * 60_000 }],
+]);
 
 // A typed `/compact`, with or without instructions, is already the compaction. Queueing a
 // bare one ahead of it would run an uninstructed compaction first and charge for two.
@@ -258,14 +262,18 @@ export function hasDismissedResumeCompaction(
 
 export function shouldOfferResumeCompaction(input: {
   readonly provider: string | null | undefined;
+  readonly mode?: IdleCompactionMode;
   readonly usedTokens: number | null | undefined;
   readonly updatedAt: string | null | undefined;
   readonly promptCacheTtlMs?: number | undefined;
   readonly now: string;
 }): boolean {
+  const thresholds = resumeCompactionThresholds.get(input.provider ?? "");
   if (
-    input.provider !== "claudeAgent" ||
-    (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
+    !thresholds ||
+    (input.usedTokens ?? 0) < thresholds.minTokens ||
+    input.mode === "off" ||
+    (input.mode === "beforeCacheExpires" && input.provider !== "claudeAgent")
   ) {
     return false;
   }
@@ -275,7 +283,7 @@ export function shouldOfferResumeCompaction(input: {
   return (
     Number.isFinite(updatedAt) &&
     Number.isFinite(now) &&
-    now - updatedAt >= (input.promptCacheTtlMs ?? CLAUDE_RESUME_COMPACTION_FALLBACK_MS)
+    now - updatedAt >= (input.promptCacheTtlMs ?? thresholds.fallbackMs)
   );
 }
 
@@ -313,7 +321,6 @@ export function compactBeforeSendTokens(input: {
     provider === undefined ||
     !input.threadIdle ||
     COMPACT_COMMAND_PATTERN.test(input.text) ||
-    resolveIdleCompaction(input.settings, provider.instanceId) === "off" ||
     !provider.slashCommands.some((command) => command.name === "compact") ||
     resolvePendingHandoff(projection, input.selection, input.providers) !== null ||
     projection.runtimeRequests.some((request) => request.status === "pending") ||
@@ -331,11 +338,15 @@ export function compactBeforeSendTokens(input: {
             ({ item }) => item.type === "user_message" && item.runId === run.id,
           ),
       )) ||
-    hasDismissedResumeCompaction(
-      projection.runtimeRequests
-        .filter((request) => request.kind === "user_input" && request.status === "resolved")
-        .map((request) => ({ kind: "user-input.resolved", payload: { answers: request.answers } })),
-    )
+    (provider.driver === "claudeAgent" &&
+      hasDismissedResumeCompaction(
+        projection.runtimeRequests
+          .filter((request) => request.kind === "user_input" && request.status === "resolved")
+          .map((request) => ({
+            kind: "user-input.resolved",
+            payload: { answers: request.answers },
+          })),
+      ))
   ) {
     return null;
   }
@@ -356,6 +367,7 @@ export function compactBeforeSendTokens(input: {
   return contextWindow !== null &&
     shouldOfferResumeCompaction({
       provider: provider.driver,
+      mode: resolveIdleCompaction(input.settings, provider.instanceId),
       usedTokens: contextWindow.usedTokens,
       updatedAt: contextWindow.updatedAt,
       promptCacheTtlMs: liveUsage?.promptCacheTtlMs,
