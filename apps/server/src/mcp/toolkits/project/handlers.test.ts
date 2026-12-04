@@ -41,6 +41,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ThreadWorkspaceService from "../../../project/ThreadWorkspaceService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
@@ -49,6 +50,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../../vcs/VcsProcess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
@@ -1633,6 +1635,128 @@ it.effect("reading a project shows the default model and actions saved in Settin
     expect(read.at(-1)?.result).toMatchObject({
       defaultModelSelection: overrideModel,
       scripts: overrideScripts,
+    });
+  }),
+);
+
+it.effect("promotes the calling thread during its run and returns its saved project settings", () =>
+  Effect.gen(function* () {
+    const caller = liveThreadShell(ThreadId.make("promotion-caller"));
+    const busySibling = ThreadId.make("busy-sibling");
+    const script = {
+      id: "test",
+      name: "Test",
+      command: "vp test",
+      icon: "test",
+      runOnWorktreeCreate: false,
+    } as const;
+    const harness = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      callerThread: caller,
+      launched: [],
+      overrideModel: caller.modelSelection,
+      overrideScripts: [script],
+    });
+    const title = "Bikes";
+    const projectIcon = { kind: "emoji", emoji: "🚲" } as const;
+    const dependencies = Layer.mergeAll(
+      harness.dependencies,
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({
+        promote: (input) => {
+          if (input.threadId === busySibling) {
+            expect(input.allowActiveThreadId).toBeUndefined();
+            return Effect.fail(
+              new ThreadWorkspaceService.ThreadWorkspaceError({
+                reason: '"Sibling" is still working. Finish or stop it first.',
+              }),
+            );
+          }
+          expect(input).toMatchObject({
+            threadId: caller.id,
+            allowActiveThreadId: caller.id,
+            title,
+            projectIcon,
+          });
+          return Effect.succeed({ projectId: harness.projectId });
+        },
+      }),
+      Layer.mock(Project.ProjectService)({
+        getById: (id) =>
+          Effect.succeedSome({
+            ...deletedProject(id),
+            deletedAt: null,
+            title,
+            projectIcon,
+          }),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const promoted = yield* toolkit
+      .handle("t3_project_promote", { title, projectIcon })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(promoted.at(-1)?.result).toMatchObject({
+      id: harness.projectId,
+      title,
+      projectIcon,
+      defaultModelSelection: caller.modelSelection,
+      scripts: [script],
+    });
+    const refused = yield* toolkit
+      .handle("t3_project_promote", { threadId: busySibling })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(refused.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining('"Sibling" is still working'),
+    });
+  }),
+);
+
+it.effect("requires an explicit target outside a thread and reports workspace refusals", () =>
+  Effect.gen(function* () {
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+    const target = ThreadId.make("promotion-target");
+    const regular = ThreadId.make("regular");
+    const dependencies = Layer.mergeAll(
+      harness.dependencies,
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({
+        promote: (input) => {
+          expect(input.allowActiveThreadId).toBeUndefined();
+          if (input.threadId === target) return Effect.succeed({ projectId: harness.projectId });
+          return Effect.fail(
+            new ThreadWorkspaceService.ThreadWorkspaceError({
+              reason: "Only a No project thread with its own folder can become a project.",
+            }),
+          );
+        },
+      }),
+      Layer.mock(Project.ProjectService)({
+        getById: (id) => Effect.succeedSome({ ...deletedProject(id), deletedAt: null }),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const promote = (threadId?: ThreadId) =>
+      toolkit.handle("t3_project_promote", threadId === undefined ? {} : { threadId }).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provide(dependencies),
+        Effect.map((results) => results.at(-1)?.result),
+      );
+    expect(yield* promote()).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("threadId"),
+    });
+    expect(yield* promote(target)).toMatchObject({ id: harness.projectId });
+    expect(yield* promote(regular)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("No project"),
     });
   }),
 );

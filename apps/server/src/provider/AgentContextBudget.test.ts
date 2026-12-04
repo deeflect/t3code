@@ -43,6 +43,7 @@ import { Workflows } from "../workflows/Workflows.ts";
 import { PreviewBrowser } from "../preview/PreviewBrowser.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import { ProjectCloneTracker } from "../project/ProjectCloneTracker.ts";
+import { ThreadWorkspaceService } from "../project/ThreadWorkspaceService.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
 import { IssueService } from "../issue/IssueService.ts";
@@ -74,6 +75,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(HostResources)({}),
   Layer.mock(TaskFolders)({}),
   Layer.mock(IssueService)({}),
+  Layer.mock(ThreadWorkspaceService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
   Layer.mock(McpProviderSessions)({}),
   ThreadViewers.layer,

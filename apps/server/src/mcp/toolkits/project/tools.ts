@@ -37,6 +37,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../../../project/ThreadWorkspaceService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -92,6 +93,21 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
+}).annotate(Tool.Destructive, true);
+const ProjectPromoteTool = Tool.make("t3_project_promote", {
+  ...shared,
+  description:
+    'Turn a "No project" thread’s folder into a project in place. Its threads and their scheduled tasks move together. Omit threadId for this thread, even during its active turn. Optionally set title, projectIcon (lucide, emoji or monogram), faviconPath, scripts and pinned.',
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    title: Schema.optional(ProjectCreatePayload.fields.title),
+    projectIcon: ProjectUpdatePayload.fields.projectIcon,
+    faviconPath: ProjectUpdatePayload.fields.faviconPath,
+    scripts: ProjectUpdatePayload.fields.scripts,
+    pinned: ProjectUpdatePayload.fields.pinned,
+  }),
+  dependencies: [...shared.dependencies, ThreadWorkspaceService.ThreadWorkspaceService],
 }).annotate(Tool.Destructive, true);
 const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,
@@ -223,6 +239,7 @@ export const ProjectToolkit = Toolkit.make(
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,
+  ProjectPromoteTool,
   ProjectUpdateTool,
   ProjectDeleteTool,
   ProjectCloneTool,

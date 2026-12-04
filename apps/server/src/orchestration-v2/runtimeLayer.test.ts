@@ -14128,7 +14128,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
-  it.effect("changes nothing while a thread in the folder is busy", () =>
+  it.effect("allows an active thread to promote itself but blocks a busy sibling", () =>
     Effect.gen(function* () {
       const promotion = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       const projects = yield* ProjectService.ProjectService;
@@ -14149,11 +14149,39 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         dispatchMode: { type: "start_immediately" },
       });
 
-      const error = yield* promotion.promote({ threadId }).pipe(Effect.flip);
+      const error = yield* promotion
+        .promote({ threadId, allowActiveThreadId: threadId })
+        .pipe(Effect.flip);
 
       assert.equal(error.message, '"busy delegate" is still working. Finish or stop it first.');
       assert.isTrue(Option.isNone(yield* projects.getByWorkspaceRoot(folder)));
       assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
+      const projectIcon = { kind: "emoji", emoji: "🚲" } as const;
+      const scripts = [
+        { id: "test", name: "Test", command: "vp test", icon: "test", runOnWorktreeCreate: false },
+      ] as const;
+      const runId = (yield* shellOf(busyId))?.activeRunId;
+      assert.isOk(runId);
+      const { projectId } = yield* promotion.promote({
+        threadId: busyId,
+        allowActiveThreadId: busyId,
+        title: "  Bikes  ",
+        projectIcon,
+        faviconPath: "bike.png",
+        pinned: true,
+        scripts,
+      });
+      const project = Option.getOrThrow(yield* projects.getById(projectId));
+      assert.equal(project.title, "Bikes");
+      assert.deepEqual(project.projectIcon, projectIcon);
+      assert.equal(project.faviconPath, "bike.png");
+      assert.isOk(project.pinnedAt);
+      assert.deepEqual(project.scripts, scripts);
+      const promoted = yield* shellOf(busyId);
+      assert.equal(promoted?.projectId, projectId);
+      assert.isNull(promoted?.worktreePath);
+      assert.equal(promoted?.activeRunId, runId);
+      assert.equal((yield* shellOf(threadId))?.projectId, projectId);
     }),
   );
 
@@ -14178,7 +14206,10 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         projectId: earlier.id,
       });
 
-      assert.deepEqual(yield* promotion.promote({ threadId: movedId }), { projectId: earlier.id });
+      assert.deepEqual(yield* promotion.promote({ threadId: movedId, title: "Retried" }), {
+        projectId: earlier.id,
+      });
+      assert.equal(Option.getOrThrow(yield* projects.getById(earlier.id)).title, "Retried");
       assert.equal((yield* shellOf(leftId))?.projectId, earlier.id);
     }),
   );
@@ -14360,12 +14391,18 @@ it.layer(layerSharedApplicationDataPlaneTest)("snooze projection", (it) => {
           branch: null,
           worktreePath: folder,
         });
-      const adopt = (threadId: ThreadId, projectId: ProjectId, suffix: string) =>
+      const adopt = (
+        threadId: ThreadId,
+        projectId: ProjectId,
+        suffix: string,
+        allowActiveRun?: boolean,
+      ) =>
         orchestrator.dispatch({
           type: "thread.project.adopt-folder",
           commandId: CommandId.make(`${threadId}-adopt-${suffix}`),
           threadId,
           projectId,
+          allowActiveRun,
         });
       yield* createProject(scratchProjectId, "/tmp/runtime-layer-adopt-scratch");
       yield* createProject(folderProjectId, folder);
@@ -14409,6 +14446,10 @@ it.layer(layerSharedApplicationDataPlaneTest)("snooze projection", (it) => {
       assert.isNull(moved?.worktreePath);
       const stayed = shell.threads.find((thread) => thread.id === busyThreadId);
       assert.equal(stayed?.projectId, scratchProjectId);
+      yield* adopt(busyThreadId, folderProjectId, "self", true);
+      const active = yield* orchestrator.getThreadShell(busyThreadId);
+      assert.equal(active?.projectId, folderProjectId);
+      assert.equal(active?.activeRunId, stayed?.activeRunId);
     }),
   );
 });

@@ -25,6 +25,7 @@ import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as ThreadWorkspaceService from "../../../project/ThreadWorkspaceService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -53,6 +54,7 @@ import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../t
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isProjectInvalid = Schema.is(Project.ProjectInvalidError);
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -722,6 +724,44 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     // Linked work may bring the repository it works in; an existing
     // registered workspace is still refused.
     { linkedCallers: "allowed" },
+  ),
+  t3_project_promote: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      const { thread } = yield* McpInvocationContext.McpInvocationContext;
+      const threadId = input.threadId ?? thread?.threadId;
+      if (threadId === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Pass threadId when calling this tool outside a thread.",
+        });
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const { projectId } = yield* workspace
+        .promote({
+          threadId,
+          ...(thread?.threadId === threadId ? { allowActiveThreadId: threadId } : {}),
+          title: input.title,
+          projectIcon: input.projectIcon,
+          faviconPath: input.faviconPath,
+          scripts: input.scripts,
+          pinned: input.pinned,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code:
+                  error.cause === undefined || isProjectInvalid(error.cause)
+                    ? "invalid_request"
+                    : "orchestration_error",
+                message: error.reason,
+              }),
+          ),
+        );
+      const projects = yield* Project.ProjectService;
+      const project = yield* projects.getById(projectId).pipe(Effect.mapError(unavailable));
+      if (Option.isNone(project)) return yield* unavailable();
+      return (yield* withSavedProjectSettingsAfterCreate)(project.value);
+    }),
   ),
   t3_project_update: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {

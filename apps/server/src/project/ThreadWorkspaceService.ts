@@ -1,7 +1,9 @@
 import {
   CommandId,
   type OrchestrationV2ThreadShell,
+  ProjectCreatePayload,
   ProjectId,
+  type ProjectUpdatePayload,
   type ThreadId,
   type ThreadWorkspaceDestination,
 } from "@t3tools/contracts";
@@ -43,6 +45,7 @@ export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceErro
 // wrapped lower-level failures are not.
 const isProjectInvalid = Schema.is(ProjectService.ProjectInvalidError);
 const isDispatchError = Schema.is(OrchestratorDispatchError);
+const decodeProjectTitle = Schema.decodeEffect(ProjectCreatePayload.fields.title);
 const workspaceFailure = (fallback: string) => (cause: unknown) =>
   new ThreadWorkspaceError({
     reason: isProjectInvalid(cause)
@@ -67,9 +70,15 @@ export class ThreadWorkspaceService extends Context.Service<
      * Turns a No project thread's folder into a project, in place, and moves every
      * thread working in that folder into it. Running it again finishes a partial move.
      */
-    readonly promote: (input: {
-      readonly threadId: ThreadId;
-    }) => Effect.Effect<{ readonly projectId: ProjectId }, ThreadWorkspaceError>;
+    readonly promote: (
+      input: {
+        readonly threadId: ThreadId;
+        readonly allowActiveThreadId?: ThreadId;
+      } & Pick<
+        ProjectUpdatePayload,
+        "title" | "projectIcon" | "faviconPath" | "scripts" | "pinned"
+      >,
+    ) => Effect.Effect<{ readonly projectId: ProjectId }, ThreadWorkspaceError>;
   }
 >()("t3/project/ThreadWorkspaceService") {}
 
@@ -127,7 +136,9 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const activeThreadId = input.allowActiveThreadId === thread.id ? thread.id : undefined;
     for (const candidate of moveSet.values()) {
+      if (candidate.id === activeThreadId) continue;
       const records = yield* threads
         .getThreadRecords(candidate.id, ["runs", "runtimeRequests"], { turnItemTypes: [] })
         .pipe(Effect.mapError(fail(`Could not read "${candidate.title}".`)));
@@ -138,9 +149,35 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const title =
+      input.title === undefined
+        ? undefined
+        : yield* decodeProjectTitle(input.title).pipe(
+            Effect.mapError(fail("Enter a nonempty project title.")),
+          );
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const projectId = yield* createProject(thread.title, folder);
+        const { projectId, created } = yield* createProject(title ?? thread.title, folder);
+        const { projectIcon, faviconPath, scripts, pinned } = input;
+        if (
+          (!created && title !== undefined) ||
+          projectIcon !== undefined ||
+          faviconPath !== undefined ||
+          scripts !== undefined ||
+          pinned !== undefined
+        ) {
+          yield* projects
+            .update({
+              commandId: CommandId.make(`scratch-promotion-settings:${yield* randomId}`),
+              projectId,
+              title: created ? undefined : title,
+              projectIcon,
+              faviconPath,
+              scripts,
+              pinned,
+            })
+            .pipe(Effect.mapError(workspaceFailure("Could not update the project settings.")));
+        }
         yield* scheduledTasks
           .moveThreadTasks({ threadIds: [...moveSet.keys()], projectId })
           .pipe(Effect.mapError(fail("Could not move the thread's scheduled tasks.")));
@@ -152,6 +189,7 @@ const make = Effect.gen(function* () {
               commandId,
               threadId: candidate.id,
               projectId,
+              ...(candidate.id === activeThreadId ? { allowActiveRun: true } : {}),
             })
             .pipe(Effect.mapError(fail(`Could not move "${candidate.title}". Try again.`)));
         }
@@ -176,10 +214,11 @@ const make = Effect.gen(function* () {
         workspaceRoot,
       })
       .pipe(
-        Effect.map(({ project }) => project.id),
+        Effect.map(({ project, created }) => ({ projectId: project.id, created })),
         // bootstrap reads before locking; racing creates return the winner in a conflict.
         Effect.catchTags({
-          ProjectConflictError: (conflict) => Effect.succeed(conflict.conflictingProjectId),
+          ProjectConflictError: (conflict) =>
+            Effect.succeed({ projectId: conflict.conflictingProjectId, created: false }),
         }),
         Effect.mapError(fail("Could not create the project.")),
       );
