@@ -894,22 +894,22 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
   }),
 );
 
-it.effect(
-  "a review guide aimed at a text generator falls back to an agent that can read the checkout",
-  () =>
+it.effect.each(["claudeAgent", "antigravity"])(
+  "a review guide aimed at a text generator falls back to %s to read the checkout",
+  (driverKind) =>
     Effect.gen(function* () {
-      const claude = ProviderInstanceId.make("claudeAgent");
-      const driver = ProviderDriverKind.make("claudeAgent");
+      const instanceId = ProviderInstanceId.make(driverKind);
+      const driver = ProviderDriverKind.make(driverKind);
       const calls: ModelSelection[] = [];
       const instance = {
-        instanceId: claude,
+        instanceId,
         driverKind: driver,
-        continuationIdentity: { driverKind: driver, continuationKey: claude },
+        continuationIdentity: { driverKind: driver, continuationKey: instanceId },
         displayName: undefined,
         enabled: true,
         snapshot: {
           getSnapshot: Effect.succeed<ServerProvider>({
-            instanceId: claude,
+            instanceId,
             driver,
             enabled: true,
             installed: true,
@@ -945,7 +945,9 @@ it.effect(
                 getInstance: (id) =>
                   Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
               }),
-              ServerSettings.layerTest({}),
+              ServerSettings.layerTest({
+                providerInstances: { [instanceId]: { driver, enabled: true, config: {} } },
+              }),
               Layer.mock(TextGenerators.TextGenerators)({
                 runner: (id) =>
                   Effect.succeed(
@@ -973,7 +975,7 @@ it.effect(
         modelSelection: { instanceId: ProviderInstanceId.make("openrouter"), model: "some/model" },
       };
       yield* (yield* serviceWith([instance])).generateReviewGuide(input);
-      expect(calls.map((selection) => selection.instanceId)).toEqual([claude]);
+      expect(calls.map((selection) => selection.instanceId)).toEqual([instanceId]);
 
       // With no agent ready, it says what is missing instead of looking up a provider by that id.
       const failure = yield* Effect.flip((yield* serviceWith([])).generateReviewGuide(input));

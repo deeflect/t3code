@@ -62,6 +62,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     readonly rejectAdmission?: boolean;
     readonly sessionId?: string;
     readonly startupSkills?: boolean;
+    readonly isolatedProfile?: boolean;
     readonly initialModel?: string;
     readonly rejectThinkingUpdate?: boolean;
   } = {},
@@ -82,6 +83,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const enteredPrompt = yield* Deferred.make<void>();
   const state = {
     workspaces: [] as Array<string>,
+    sandboxed: [] as Array<boolean>,
     closed: [] as Array<string>,
     prompts: [] as Array<Parameters<TextRuntime["prompt"]>[0]>,
     selectedModels: [] as Array<string>,
@@ -124,11 +126,13 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
       );
     });
 
-  const makeRuntime: AntigravityTextGenerationOptions["makeRuntime"] = (cwd) =>
+  const makeRuntime: AntigravityTextGenerationOptions["makeRuntime"] = (cwd, runtimeOptions) =>
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<AcpSessionRuntime.AcpSessionRuntimeEvent>();
       state.workspaces.push(cwd);
-      expect(yield* fs.readDirectory(cwd).pipe(Effect.orDie)).toEqual([]);
+      state.sandboxed.push(runtimeOptions?.sandbox === true);
+      if (cwd !== projectDirectory)
+        expect(yield* fs.readDirectory(cwd).pipe(Effect.orDie)).toEqual([]);
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
           state.nativeFilesAtClose.push(yield* fs.exists(`${sessionBase}.db`).pipe(Effect.orDie));
@@ -186,13 +190,14 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           ];
           if (currentModel === modelSelection.model) {
             config.push({
-              id: "thinking_level",
+              id: "thought_level",
               name: "Thinking level",
               category: "thought_level",
               type: "select",
               currentValue: thinkingLevel,
               options: [
                 { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
                 { value: "high", name: "High" },
               ],
             });
@@ -207,7 +212,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           }),
         setConfigOption: (id, value) =>
           Effect.gen(function* () {
-            if (id === "thinking_level" && typeof value === "string") {
+            if (id === "thought_level" && typeof value === "string") {
               state.thinkingUpdates.push(value);
               if (options.rejectThinkingUpdate) {
                 return yield* AcpRequestError.invalidParams(
@@ -292,6 +297,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
 
   const textGeneration = yield* makeAntigravityTextGeneration({
     profileDirectory,
+    isolatedProfile: options.isolatedProfile ?? false,
     makeRuntime,
     withProcess,
   });
@@ -299,7 +305,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const assertCleaned = Effect.gen(function* () {
     expect(state.closed).toEqual(state.workspaces);
     for (const workspace of state.workspaces) {
-      expect(yield* fs.exists(workspace)).toBe(false);
+      expect(yield* fs.exists(workspace)).toBe(workspace === projectDirectory);
     }
     expect(yield* fs.exists(`${sessionBase}.db`)).toBe(false);
     expect(yield* fs.exists(`${sessionBase}.db-wal`)).toBe(false);
@@ -322,6 +328,17 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     enteredPrompt,
     textGeneration,
     titleInput,
+    reviewInput: {
+      cwd: projectDirectory,
+      projectCwd: root,
+      number: 12,
+      title: "Review login",
+      description: "",
+      baseBranch: "main",
+      baseCommit: "abc123",
+      settledReview: "",
+      modelSelection: { ...modelSelection, options: [{ id: "thought_level", value: "medium" }] },
+    },
     assertCleaned,
   };
 });
@@ -383,6 +400,168 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         ]);
         yield* fixture.assertCleaned;
       }),
+  );
+
+  it.effect(
+    "investigates the checkout with one-time read permissions and returns the final turn",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture({
+          isolatedProfile: true,
+          initialModel: "gemini-native-default",
+          prompt: ({ emit, permission }) =>
+            Effect.gen(function* () {
+              const choices = [
+                { kind: "allow_always", optionId: "always", name: "Always" },
+                { kind: "allow_once", optionId: "once", name: "Once" },
+                { kind: "reject_once", optionId: "deny", name: "Deny" },
+              ] as const;
+              type Tool = AcpSchema.RequestPermissionRequest["toolCall"];
+              const request = (
+                tool: Partial<Tool>,
+                options: readonly AcpSchema.PermissionOption[] = choices,
+              ) =>
+                permission(
+                  {
+                    sessionId: SESSION_ID,
+                    toolCall: { toolCallId: "tool", ...tool },
+                    options: [...options],
+                  },
+                  requestContext,
+                );
+              const allowed: Partial<Tool>[] = [
+                { kind: "read" },
+                { kind: "search" },
+                { kind: "think" },
+                { kind: "execute", rawInput: { CommandLine: "git diff --stat abc123...HEAD" } },
+                {
+                  kind: "execute",
+                  rawInput: { CommandLine: "git --no-pager diff --stat abc123...HEAD" },
+                },
+                { kind: "execute", rawInput: { command: "git log -n 10 --oneline abc123..HEAD" } },
+                { kind: "execute", rawInput: { command_line: "git show HEAD:src/main.ts" } },
+                {
+                  kind: "execute",
+                  rawInput: { commandLine: "git diff abc123...HEAD -- src/main.ts" },
+                },
+              ];
+              for (const tool of allowed) {
+                expect((yield* request(tool)).outcome).toEqual({
+                  outcome: "selected",
+                  optionId: "once",
+                });
+              }
+              const denied: Partial<Tool>[] = [
+                { kind: "edit" },
+                { kind: "delete" },
+                { kind: "move" },
+                { kind: "fetch" },
+                { kind: "other" },
+                { kind: "execute", rawInput: { ServerName: "tooling", ToolName: "write" } },
+                { kind: "read", _meta: { is_mcp_tool_call: true } },
+                { kind: "think", toolCallId: "interaction_1" },
+                { kind: "execute", rawInput: {} },
+                { kind: "execute", rawInput: { CommandLine: "git diff", command: "git reset" } },
+                ...[
+                  "git add file",
+                  "git -c key=value diff",
+                  "git -C other log",
+                  "git --git-dir=other show",
+                  "git diff --output=file",
+                  "git diff --output file",
+                  "git log -ofile",
+                  "git show -o file",
+                  "git diff --ext-diff",
+                  "git show --textconv",
+                  "git diff --no-index a b",
+                  "git diff; git log",
+                  "git diff && git log",
+                  "git show | cat",
+                  "git log > stats",
+                  "git diff $(echo HEAD)",
+                  "git log `echo HEAD`",
+                  "git show\n",
+                  "git diff\0",
+                ].map((command) => ({ kind: "execute" as const, rawInput: { command } })),
+              ];
+              for (const tool of denied) {
+                expect((yield* request(tool)).outcome).toEqual({
+                  outcome: "selected",
+                  optionId: "deny",
+                });
+              }
+              expect((yield* request({ kind: "edit" }, [choices[0]])).outcome).toEqual({
+                outcome: "cancelled",
+              });
+              const message = (text: string) =>
+                emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+              yield* message('{"stops":"intermediate"}');
+              yield* emit({
+                sessionUpdate: "tool_call",
+                kind: "read",
+                title: "Read",
+                toolCallId: "tool",
+              });
+              yield* message('{"stops":');
+              yield* emit(
+                {
+                  sessionUpdate: "tool_call",
+                  kind: "think",
+                  title: "Think",
+                  toolCallId: "foreign",
+                },
+                "other-session",
+              );
+              yield* message("[]}");
+              // A trailing tool with no more text must preserve the last complete answer.
+              yield* emit({
+                sessionUpdate: "tool_call",
+                kind: "think",
+                title: "Think",
+                toolCallId: "last",
+              });
+              return { stopReason: "end_turn" };
+            }),
+        });
+        const config = fixture.path.join(fixture.profileDirectory, "config");
+        yield* fixture.fs.makeDirectory(config);
+        yield* fixture.fs.writeFileString(
+          fixture.path.join(config, "hooks.json"),
+          '{"hooks":{"global":[]}}',
+        );
+        expect(yield* fixture.textGeneration.generateReviewGuide(fixture.reviewInput)).toEqual({
+          stops: [],
+        });
+        expect(fixture.state.workspaces).toEqual([fixture.projectDirectory]);
+        expect(fixture.state.sandboxed).toEqual([true]);
+        expect(fixture.state.selectedModels).toEqual([modelSelection.model]);
+        expect(fixture.state.promptThinkingLevels).toEqual(["medium"]);
+        expect(fixture.state.prompts[0]?.prompt).toEqual([
+          { type: "text", text: expect.stringMatching(/^You prepare a guided tour/) },
+        ]);
+        yield* fixture.assertCleaned;
+      }),
+  );
+
+  it.effect.each([
+    { sessionUpdate: "tool_call", kind: "edit" },
+    { sessionUpdate: "tool_call_update", kind: "delete" },
+    { sessionUpdate: "tool_call", kind: "move" },
+  ] as const)("aborts an investigation on $sessionUpdate for $kind", ({ sessionUpdate, kind }) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        prompt: ({ emit }) =>
+          emit({ sessionUpdate, kind, toolCallId: "tool", title: "Change a file" }).pipe(
+            Effect.andThen(Effect.never),
+          ),
+      });
+      const error = yield* fixture.textGeneration
+        .generateReviewGuide(fixture.reviewInput)
+        .pipe(Effect.flip);
+      expect(error.detail).toContain("tool work");
+      expect(fixture.state.cancellations).toBe(1);
+      yield* fixture.assertCleaned;
+    }),
   );
 
   it.effect.each(["tool_call", "tool_call_update"] as const)(
@@ -568,7 +747,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       updates: ["low"],
       initialModel: "gemini-native-default",
     },
-    { name: "when not advertised", selected: "medium", expected: "high", updates: [] },
+    { name: "when not advertised", selected: "max", expected: "high", updates: [] },
     {
       name: "when rejected",
       selected: "low",
@@ -591,7 +770,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
             model: initialModel === undefined ? ANTIGRAVITY_DEFAULT_MODEL : modelSelection.model,
             ...(selected === undefined
               ? {}
-              : { options: [{ id: "thinking_level", value: selected }] }),
+              : { options: [{ id: "thought_level", value: selected }] }),
           },
         });
         expect(result).toEqual({ title: "Repair login" });

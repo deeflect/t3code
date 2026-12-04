@@ -102,6 +102,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
+    readonly onAgentProfile?: (home: string) => Effect.Effect<void>;
     readonly pathRuntime?: boolean;
     readonly installState?: ProviderInstallState;
     /** The states an install started by `start` passes through, the first one included. */
@@ -255,19 +256,23 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
-      const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
         return Redacted.isRedacted(value) ? Redacted.value(value) : value;
       };
+      const profileDirectory = env("GEMINI_HOME");
+      if (options.onAgentProfile && profileDirectory && agentExecutables.has(command.command)) {
+        yield* options.onAgentProfile(profileDirectory);
+      }
+      const handle = yield* spawner.spawn(command);
       launches.push({
         command: command.command,
         args: command.args.map(String),
         cwd: command.options.cwd,
         extendEnv: command.options.extendEnv,
         environment: Object.fromEntries(Object.keys(environment).map((name) => [name, env(name)])),
-        profileDirectory: env("GEMINI_HOME"),
+        profileDirectory,
         forceFileStorage: env("AGY_ACP_FORCE_FILE_STORAGE"),
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
@@ -425,6 +430,84 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           version: "1.5.0",
           message: rejected.detail,
         });
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "isolates text helper profiles with configured hooks and MCP servers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profiles: { home: string; entries: string[]; storage: string; mode: number }[] = [];
+        const h = yield* makeHarness({
+          environment: [
+            { name: "T3_ACP_SESSION_ID", value: "047c62f6-607b-44db-bfbe-f83b67e9e8b1" },
+            { name: "T3_ACP_PROMPT_RESPONSE_TEXT", value: '{"title":"Name","stops":[]}' },
+          ],
+          onAgentProfile: (home) =>
+            Effect.gen(function* () {
+              profiles.push({
+                home,
+                entries: yield* fs.readDirectory(home),
+                storage: yield* fs.realPath(path.join(home, "antigravity-acp")),
+                mode: (yield* fs.stat(home)).mode & 0o777,
+              });
+            }).pipe(Effect.orDie),
+        });
+        const config = path.join(h.profileDirectory, "config");
+        yield* fs.makeDirectory(config, { recursive: true });
+        yield* fs.writeFileString(path.join(config, "hooks.json"), '{"hooks":{"global":[]}}');
+        yield* fs.writeFileString(
+          path.join(config, "mcp_config.json"),
+          '{"mcpServers":{"test":{}}}',
+        );
+        yield* h.refresh();
+        expect((yield* h.instance.snapshot.getSnapshot).supportsTextGeneration).toBe(true);
+        const checkout = yield* fs.makeTempDirectoryScoped();
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        expect(
+          yield* h.instance.textGeneration.generateThreadTitle({
+            cwd: checkout,
+            modelSelection,
+            message: "Name",
+          }),
+        ).toEqual({ title: "Name" });
+        expect(
+          yield* h.instance.textGeneration.generateReviewGuide({
+            cwd: checkout,
+            projectCwd: checkout,
+            modelSelection,
+            number: 1,
+            title: "Review",
+            description: "",
+            baseBranch: "main",
+            baseCommit: "abc",
+            settledReview: "",
+          }),
+        ).toEqual({ stops: [] });
+        const launches = h.launches.filter((launch) => launch.agent);
+        expect(profiles).toHaveLength(3);
+        const storage = yield* fs.realPath(path.join(h.profileDirectory, "antigravity-acp"));
+        for (const [index, profile] of profiles.slice(1).entries()) {
+          const launch = launches[index + 1]!;
+          expect(profile.entries).toEqual(["antigravity-acp"]);
+          expect(profile.storage).toBe(storage);
+          expect(profile.mode).toBe(0o700);
+          expect(launch.args).toEqual([
+            "acp",
+            "--gemini-dir",
+            profile.home,
+            "--app-data-dir",
+            "antigravity-acp",
+            ...(index === 1 ? ["--sandbox"] : []),
+          ]);
+          expect(yield* fs.exists(profile.home)).toBe(false);
+        }
+        expect(launches[2]?.cwd).toBe(checkout);
+        expect(yield* fs.readDirectory(config)).toEqual(
+          expect.arrayContaining(["hooks.json", "mcp_config.json"]),
+        );
       }),
   );
 

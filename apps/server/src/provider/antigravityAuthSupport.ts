@@ -610,9 +610,51 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
+/** Share native authentication and session storage without importing global customizations. */
+export const isolateAntigravityHelperProfile = Effect.fn("isolateAntigravityHelperProfile")(
+  function* (profile: AntigravityProfile) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const geminiHome = yield* fs.makeTempDirectoryScoped({
+      prefix: "t3-antigravity-helper-profile-",
+    });
+    if (profile.platform !== "win32") yield* fs.chmod(geminiHome, 0o700);
+    const acpDirectory = path.join(geminiHome, "antigravity-acp");
+    yield* Effect.tryPromise({
+      try: () =>
+        NodeFSP.symlink(
+          profile.acpDirectory,
+          acpDirectory,
+          profile.platform === "win32" ? "junction" : "dir",
+        ),
+      catch: (cause) =>
+        new AcpErrors.AcpTransportError({
+          detail: "Could not link Antigravity helper storage.",
+          cause,
+        }),
+    });
+    return {
+      ...profile,
+      geminiHome,
+      acpDirectory,
+      tokenPath: path.join(acpDirectory, "acp_token.json"),
+    };
+  },
+  Effect.catchTags({
+    PlatformError: (cause) =>
+      Effect.fail(
+        new AcpErrors.AcpTransportError({
+          detail: "Could not create an isolated Antigravity helper profile.",
+          cause,
+        }),
+      ),
+  }),
+);
+
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
+  readonly extraArgs?: ReadonlyArray<string>;
   readonly cwd: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
@@ -626,6 +668,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...(input.extraArgs ?? []),
     ],
     cwd: input.cwd,
     env: antigravityEnvironment(

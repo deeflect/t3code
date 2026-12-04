@@ -5,16 +5,18 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import type { RequestPermissionRequest } from "effect-acp/compat";
 import { type AcpError, AcpRequestError } from "effect-acp/errors";
 
 import {
   antigravityThinkingConfig,
   applyAntigravityAcpModelSelection,
 } from "../provider/acp/AntigravityAcpSupport.ts";
+import { isAntigravityUserInputRequest } from "../provider/acp/AntigravityProtocol.ts";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
 import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
@@ -32,6 +34,63 @@ const isNativeSessionId = Schema.is(Schema.String.check(Schema.isUUID(4)));
 const Configuration = Schema.Record(Schema.String, Schema.Unknown);
 const decodeConfiguration = Schema.decodeEffect(Schema.fromJsonString(Configuration));
 const decodeConfigurationObject = Schema.decodeUnknownEffect(Configuration);
+
+const gitInspectionFlags = new Set([
+  "--",
+  "--stat",
+  "--shortstat",
+  "--numstat",
+  "--name-only",
+  "--name-status",
+  "--oneline",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-patch",
+  "--patch",
+  "--no-merges",
+  "--first-parent",
+  "--reverse",
+  "--summary",
+  "--raw",
+  "-M",
+  "-n",
+  "-U",
+  "-p",
+  "-s",
+]);
+
+function isReadOnlyReviewTool(request: RequestPermissionRequest) {
+  const { kind, rawInput, _meta } = request.toolCall;
+  if (
+    isAntigravityUserInputRequest(request) ||
+    _meta?.is_mcp_tool_call === true ||
+    (Predicate.isObject(rawInput) && ("ServerName" in rawInput || "ToolName" in rawInput))
+  )
+    return false;
+  if (kind === "read" || kind === "search" || kind === "think") return true;
+  if (kind !== "execute" || !Predicate.isObject(rawInput)) return false;
+  const [commandKey, ambiguous] = ["CommandLine", "command", "command_line", "commandLine"].filter(
+    (key) => key in rawInput,
+  );
+  if (!commandKey || ambiguous) return false;
+  const command = rawInput[commandKey];
+  // Accept literal arguments and known inspection flags; shells and Git both interpret other syntax.
+  if (typeof command !== "string" || /[^a-zA-Z0-9_./:~^@=+ \t-]/u.test(command)) return false;
+  const tokens = command.trim().split(/[ \t]+/u);
+  const [git, ...rest] = tokens;
+  const [subcommand, ...args] = rest[0] === "--no-pager" ? rest.slice(1) : rest;
+  return (
+    git === "git" &&
+    (subcommand === "diff" || subcommand === "log" || subcommand === "show") &&
+    args.every(
+      (arg) =>
+        /^[a-zA-Z0-9_.]/u.test(arg) ||
+        gitInspectionFlags.has(arg) ||
+        /^(?:-\d+|-n\d+|-U\d+|--(?:unified|max-count)=\d+)$/u.test(arg),
+    )
+  );
+}
 
 type AntigravityTextRuntime = Pick<
   AcpSessionRuntime.AcpSessionRuntime["Service"],
@@ -58,9 +117,11 @@ type AntigravityTextRuntime = Pick<
 
 export interface AntigravityTextGenerationOptions {
   readonly profileDirectory: string;
+  readonly isolatedProfile?: boolean;
   readonly defaultModel?: Effect.Effect<string | undefined>;
   readonly makeRuntime: (
     cwd: string,
+    options?: { readonly sandbox?: boolean },
   ) => Effect.Effect<AntigravityTextRuntime, AcpError | ProviderSetupError, Scope.Scope>;
   readonly withProcess: <A, E, R>(
     stop: Effect.Effect<void>,
@@ -144,11 +205,11 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
 
   const runAntigravityJson = Effect.fn("AntigravityTextGeneration.runJson")(
     function* <S extends Schema.Top>(input: TextGenerationOperations.Request<S>) {
-      const { operation } = input;
+      const { operation, investigate } = input;
       const scope = yield* Scope.make();
       yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
       const helper = Effect.gen(function* () {
-        if (!(yield* available)) {
+        if (!options.isolatedProfile && !(yield* available)) {
           return yield* new TextGenerationError({
             operation,
             detail:
@@ -156,7 +217,9 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           });
         }
 
-        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-" });
+        const cwd = investigate
+          ? input.cwd
+          : yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-" });
         let sessionId: string | undefined;
         yield* Effect.addFinalizer(() =>
           removeAntigravitySessionFiles({
@@ -170,7 +233,10 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
         );
 
         const rawResult = yield* Effect.gen(function* () {
-          const runtime = yield* options.makeRuntime(cwd);
+          const runtime = yield* options.makeRuntime(
+            cwd,
+            investigate ? { sandbox: true } : undefined,
+          );
           yield* runtime.getEvents().pipe(
             Stream.runForEach((event) =>
               event._tag === "EventStreamBarrier"
@@ -179,7 +245,10 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
             ),
             Effect.forkScoped,
           );
-          const output = yield* Ref.make("");
+          let output = "";
+          let lastTurn = "";
+          let outputChars = 0;
+          const outputLimit = investigate ? 512_000 : MAX_OUTPUT_CHARS;
           const rejected = yield* Deferred.make<never, TextGenerationError>();
           const reject = (detail: string) =>
             Deferred.fail(rejected, new TextGenerationError({ operation, detail })).pipe(
@@ -197,11 +266,23 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               ),
             );
 
-          yield* runtime.handleRequestPermission(() =>
-            reject("Antigravity text generation requested a tool permission or user input.").pipe(
-              Effect.as({ outcome: { outcome: "cancelled" as const } }),
-            ),
-          );
+          yield* runtime.handleRequestPermission((request) => {
+            if (!investigate) {
+              return reject(
+                "Antigravity text generation requested a tool permission or user input.",
+              ).pipe(Effect.as({ outcome: { outcome: "cancelled" as const } }));
+            }
+            const kind =
+              request.sessionId === sessionId && isReadOnlyReviewTool(request)
+                ? "allow_once"
+                : "reject_once";
+            const option = request.options.find((entry) => entry.kind === kind);
+            return Effect.succeed({
+              outcome: option
+                ? { outcome: "selected" as const, optionId: option.optionId }
+                : { outcome: "cancelled" as const },
+            });
+          });
           yield* runtime.handleElicitation(() =>
             reject("Antigravity text generation requested user input.").pipe(
               Effect.as({ action: "decline" as const }),
@@ -222,7 +303,19 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 update.sessionUpdate === "tool_call" ||
                 update.sessionUpdate === "tool_call_update"
               ) {
-                return yield* reject("Antigravity attempted tool work during text generation.");
+                if (
+                  !investigate ||
+                  update.kind === "edit" ||
+                  update.kind === "delete" ||
+                  update.kind === "move"
+                ) {
+                  return yield* reject("Antigravity attempted tool work during text generation.");
+                }
+                if (update.sessionUpdate === "tool_call" && notification.sessionId === sessionId) {
+                  if (output.trim()) lastTurn = output;
+                  output = "";
+                }
+                return;
               }
               if (
                 notification.sessionId !== sessionId ||
@@ -232,14 +325,11 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 return;
               }
               const text = update.content.text;
-              const exceeded = yield* Ref.modify(output, (current) =>
-                current.length + text.length > MAX_OUTPUT_CHARS
-                  ? [true, current]
-                  : [false, current + text],
-              );
-              if (exceeded) {
+              outputChars += text.length;
+              if (outputChars > outputLimit) {
                 return yield* reject("Antigravity text generation exceeded the output limit.");
               }
+              output += text;
             }),
           );
 
@@ -292,12 +382,14 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               prompt: [
                 {
                   type: "text",
-                  text: [
-                    "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.",
-                    "Return only the requested JSON object.",
-                    "",
-                    input.prompt,
-                  ].join("\n"),
+                  text: investigate
+                    ? input.prompt
+                    : [
+                        "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.",
+                        "Return only the requested JSON object.",
+                        "",
+                        input.prompt,
+                      ].join("\n"),
                 },
               ],
             });
@@ -310,7 +402,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
                 detail: "Antigravity text generation was cancelled.",
               });
             }
-            return (yield* Ref.get(output)).trim();
+            return output.trim() || lastTurn.trim();
           }).pipe(
             Effect.onInterrupt(() =>
               runtime.cancel.pipe(Effect.timeoutOption(2_000), Effect.ignore),
@@ -319,7 +411,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           );
         }).pipe(Effect.scoped);
 
-        if (!(yield* hasOnlyRuntimeDirectories(cwd))) {
+        if (!investigate && !(yield* hasOnlyRuntimeDirectories(cwd))) {
           return yield* new TextGenerationError({
             operation,
             detail: "Antigravity wrote files during text generation.",
@@ -334,7 +426,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
         return yield* TextGenerationOperations.decodeJsonReply(input, "Antigravity", rawResult);
       }).pipe(
         Effect.scoped,
-        Effect.timeoutOption(ANTIGRAVITY_TIMEOUT_MS),
+        Effect.timeoutOption(investigate?.timeoutMs ?? ANTIGRAVITY_TIMEOUT_MS),
         Effect.flatMap(
           Option.match({
             onNone: () =>
@@ -372,8 +464,5 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
       ),
   );
 
-  return TextGenerationOperations.fromRunner(
-    "AntigravityTextGeneration",
-    TextGenerationOperations.withoutInvestigation("Antigravity", runAntigravityJson),
-  );
+  return TextGenerationOperations.fromRunner("AntigravityTextGeneration", runAntigravityJson);
 });
