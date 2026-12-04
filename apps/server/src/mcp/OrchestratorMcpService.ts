@@ -73,6 +73,7 @@ import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
@@ -1910,6 +1911,78 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const fallbackExhaustedAntigravityClaude = Effect.fn(
+    "OrchestratorMcpService.fallbackExhaustedAntigravityClaude",
+  )(function* (input: {
+    readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly target: ResolvedTarget;
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly skipProjectEnablementFilter?: boolean;
+  }): Effect.fn.Return<ResolvedTarget> {
+    const current = input.providers.find(
+      (candidate) => candidate.instanceId === input.target.modelSelection.instanceId,
+    );
+    const model = input.target.modelSelection.model;
+    if (current?.driver !== "antigravity" || !/^claude(?=$|[-_.])/i.test(model)) {
+      return input.target;
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (!exhaustedUsageWindow(current, nowMs, model)) {
+      return input.target;
+    }
+    const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const candidates = input.providers.filter(
+      (candidate) =>
+        candidate.driver === "claudeAgent" &&
+        providerConstraints(candidate, orchestrationCapableInstanceIds.has(candidate.instanceId))
+          .length === 0,
+    );
+    for (const candidate of candidates) {
+      const claudeModel = advertisedModel(candidate, model);
+      if (!claudeModel) continue;
+      if (exhaustedUsageWindow(candidate, nowMs, claudeModel.slug)) continue;
+      const enabledForProject =
+        input.skipProjectEnablementFilter === true ||
+        (yield* threadManagement.isProviderInstanceEnabledForProject({
+          projectId: input.parent.thread.projectId,
+          instanceId: candidate.instanceId,
+        }));
+      if (!enabledForProject) continue;
+      const descriptors = claudeModel.capabilities?.optionDescriptors ?? [];
+      const effortDescriptor = descriptors.find((descriptor) => descriptor.id === "effort");
+      const mapped = new Map<string, ProviderOptionSelection>();
+      for (const selection of input.target.modelSelection.options ?? []) {
+        if (
+          selection.id === "thought_level" &&
+          effortDescriptor?.type === "select" &&
+          typeof selection.value === "string" &&
+          effortDescriptor.options.some((choice) => choice.id === selection.value)
+        ) {
+          mapped.set("effort", { id: "effort", value: selection.value });
+          continue;
+        }
+        const descriptor = descriptors.find((item) => item.id === selection.id);
+        if (
+          descriptor?.type === "select" &&
+          typeof selection.value === "string" &&
+          descriptor.options.some((choice) => choice.id === selection.value)
+        ) {
+          mapped.set(selection.id, selection);
+        }
+      }
+      const options = mapped.size > 0 ? [...mapped.values()] : undefined;
+      return {
+        modelSelection: {
+          instanceId: candidate.instanceId,
+          model: claudeModel.slug,
+          ...(options === undefined ? {} : { options }),
+        },
+        supportedRuntimeModes: candidate.supportedRuntimeModes,
+      };
+    }
+    return input.target;
+  });
+
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
 
@@ -3036,7 +3109,7 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const resolvedTarget = yield* resolveTargetRechecking({
         parent,
         target: input.target,
         providers,
@@ -3044,6 +3117,14 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      const target = isRetryOfAcceptedDelegation
+        ? resolvedTarget
+        : yield* fallbackExhaustedAntigravityClaude({
+            parent,
+            target: resolvedTarget,
+            providers,
+            skipProjectEnablementFilter: false,
+          });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,

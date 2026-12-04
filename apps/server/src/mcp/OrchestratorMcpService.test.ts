@@ -5305,6 +5305,213 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  it.effect(
+    "falls back exhausted Antigravity Claude delegations to claudeAgent while maxing out Antigravity first",
+    () =>
+      Effect.gen(function* () {
+        const antigravityId = ProviderInstanceId.make("antigravity");
+        const claudeId = ProviderInstanceId.make("claudeAgent");
+        const futureReset = "2099-01-01T00:00:00.000Z";
+        const cases = [
+          {
+            name: "keeps Antigravity when 3p-5h still has headroom",
+            agyUsedPercent: 85,
+            claudeUsedPercent: 40,
+            expected: {
+              instanceId: antigravityId,
+              model: "claude-opus-5-5",
+              options: [{ id: "thought_level", value: "high" }],
+            },
+          },
+          {
+            name: "falls back to claudeAgent and translates thought_level to effort when Antigravity 3p-5h is exhausted",
+            agyUsedPercent: 100,
+            claudeUsedPercent: 40,
+            expected: {
+              instanceId: claudeId,
+              model: "claude-opus-5-5",
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+          {
+            name: "stays on Antigravity when claudeAgent is also exhausted",
+            agyUsedPercent: 100,
+            claudeUsedPercent: 100,
+            expected: {
+              instanceId: antigravityId,
+              model: "claude-opus-5-5",
+              options: [{ id: "thought_level", value: "high" }],
+            },
+          },
+        ] as const;
+
+        for (const testCase of cases) {
+          const commands: Array<unknown> = [];
+          const task = {
+            id: taskId,
+            threadId: parentThreadId,
+            origin: "app_owned",
+            childThreadId,
+            providerInstanceId: testCase.expected.instanceId,
+            model: testCase.expected.model,
+            status: "running",
+            result: null,
+          };
+          const dependencies = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerSettings.layerTest(),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              assertProviderInstanceEnabled: () => Effect.void,
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              getThreadRecords: (threadId) =>
+                Effect.succeed(
+                  threadId === parentThreadId
+                    ? parentProjection(commands.length > 0 ? [task] : [], {
+                        instanceId: antigravityId,
+                        model: "gemini-4-neon",
+                      })
+                    : childProjection,
+                ),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  commands.push(command);
+                  return {
+                    storedEvents: [
+                      {
+                        event: {
+                          type: "subagent.updated",
+                          payload: task,
+                        },
+                      },
+                    ],
+                  };
+                }) as never,
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                {
+                  ...providerSnapshot({
+                    instanceId: antigravityId,
+                    driver: ProviderDriverKind.make("antigravity"),
+                  }),
+                  models: [
+                    {
+                      slug: "gemini-4-neon",
+                      name: "Gemini 4 Neon",
+                      isCustom: false,
+                      capabilities: null,
+                    },
+                    {
+                      slug: "claude-opus-5-5",
+                      name: "Claude Opus 5.5",
+                      isCustom: false,
+                      capabilities: {
+                        optionDescriptors: [
+                          {
+                            id: "thought_level",
+                            label: "Thinking",
+                            type: "select",
+                            options: [
+                              { id: "medium", label: "Medium" },
+                              { id: "high", label: "High" },
+                            ],
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                  usageLimits: {
+                    checkedAt: "2026-12-04T19:00:00.000Z",
+                    windows: [
+                      {
+                        id: "3p-5h",
+                        kind: "session",
+                        label: "Claude and GPT models · 5-hour",
+                        usedPercent: testCase.agyUsedPercent,
+                        resetsAt: futureReset,
+                      },
+                      {
+                        id: "gemini-5h",
+                        kind: "session",
+                        label: "Gemini Models · 5-hour",
+                        usedPercent: 10,
+                        resetsAt: futureReset,
+                      },
+                    ],
+                  },
+                },
+                {
+                  ...providerSnapshot({
+                    instanceId: claudeId,
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                  }),
+                  models: [
+                    {
+                      slug: "claude-opus-5-5",
+                      name: "Claude Opus 5.5",
+                      isCustom: false,
+                      capabilities: {
+                        optionDescriptors: [
+                          {
+                            id: "effort",
+                            label: "Effort",
+                            type: "select",
+                            options: [
+                              { id: "medium", label: "Medium" },
+                              { id: "high", label: "High" },
+                            ],
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                  usageLimits: {
+                    checkedAt: "2026-12-04T19:00:00.000Z",
+                    windows: [
+                      {
+                        id: "five_hour",
+                        kind: "session",
+                        label: "5-hour",
+                        usedPercent: testCase.claudeUsedPercent,
+                        resetsAt: futureReset,
+                      },
+                    ],
+                  },
+                },
+              ]),
+            }),
+            adapterRegistryLayer([antigravityId, claudeId]),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* service.delegateTask(scope, {
+              task: "Design the screen.",
+              target: yield* decodeTarget({
+                providerInstanceId: antigravityId,
+                model: "claude-opus-5-5",
+                options: { thought_level: "high" },
+              }),
+              mode: "async",
+              clientRequestId: testCase.name,
+            });
+            assert.deepEqual(
+              (commands[0] as { modelSelection: unknown }).modelSelection,
+              testCase.expected,
+              testCase.name,
+            );
+          }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        }
+      }),
+  );
+
   it.effect("a task may pick the agent's own mode only from a full-access parent", () =>
     Effect.gen(function* () {
       const agentId = ProviderInstanceId.make("acp-agent");
