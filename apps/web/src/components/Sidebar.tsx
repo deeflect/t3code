@@ -110,6 +110,7 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
+  getProjectOrderKey,
   groupIconFallbacks,
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -132,13 +133,14 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
+import { keepOrder, useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { attachProjectReorder } from "./sidebar/sidebarProjectReorder";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -1215,12 +1217,42 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+  const manualSort = useClientSettings((settings) => settings.sidebarProjectSortOrder === "manual");
+  const manualProjectOrder = useUiStateStore((store) =>
+    manualSort ? store.projectOrder : undefined,
+  );
   // Pinning from a row keeps rows in place while the menu is open.
   const projectScopeItems = useOrderWhileOpen(
     lookupProjectScopeItems,
     (item) => item.value,
     projectScopeMenuState.open,
+    manualProjectOrder,
   );
+  const dropProject = useStableCallback((source: string, target: string, picker: boolean) => {
+    const dragged = projectGroupByScopeKey.get(source);
+    const over = projectGroupByScopeKey.get(target);
+    if (!dragged || !over || dragged.archived || over.archived || dragged.pinned !== over.pinned)
+      return;
+    const groups = picker
+      ? keepOrder(
+          projectGroups,
+          projectScopeItems.map((item) => item.value),
+          (group) => group.projectKey,
+        )
+      : projectGroups;
+    useUiStateStore.getState().reorderProjects(
+      groups.flatMap((group) => group.memberProjects.map(getProjectOrderKey)),
+      dragged.memberProjects.map(getProjectOrderKey),
+      over.memberProjects.map(getProjectOrderKey),
+    );
+    if (!manualSort) {
+      void updateClientSettings({ sidebarProjectSortOrder: "manual" });
+    }
+  });
+  const attachPickerReorder = (list: HTMLDivElement | null) =>
+    list
+      ? attachProjectReorder(list, (source, target) => dropProject(source, target, true))
+      : undefined;
   const selectedProjectScopeItem =
     projectScopeKeys.length > 1
       ? null
@@ -1806,7 +1838,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const attachTreeRef = (node: HTMLUListElement) => {
     const detachMotion = attachListMotionRef(node);
     const detachTree = attachSidebarTree(node);
+    const detachReorder = boringSidebarEnabled
+      ? attachProjectReorder(
+          node,
+          (source, target) => dropProject(source, target, false),
+          listMotionRef.current,
+        )
+      : undefined;
     return () => {
+      detachReorder?.();
       detachTree?.();
       detachMotion();
     };
@@ -3319,7 +3359,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <ComboboxEmpty>
                       <T>No matching projects.</T>
                     </ComboboxEmpty>
-                    <ComboboxList aria-multiselectable>
+                    <ComboboxList
+                      aria-multiselectable
+                      className="relative"
+                      ref={attachPickerReorder}
+                    >
                       {(item: (typeof projectScopeItems)[number]) => {
                         if (item.value === ADD_PROJECT_SCOPE_ITEM_VALUE) {
                           return (
@@ -3341,6 +3385,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             hideIndicator
                             value={item}
                             aria-selected={isSelected}
+                            data-reorder-project={
+                              projectScopeMenuState.query === "" ? project?.projectKey : undefined
+                            }
+                            data-pin-bucket={project?.pinned}
                             // The icon badge marks selection; Base UI's single value would shade one row.
                             data-selected={undefined}
                             onContextMenu={(event) => {

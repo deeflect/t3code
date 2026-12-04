@@ -12,9 +12,10 @@ function progress(animation: Animation) {
 }
 
 /** Position the list so all direct children's offsetTop share an origin. */
-export function createSidebarListMotion(parent: HTMLUListElement) {
+export function createSidebarListMotion(parent: HTMLElement) {
   let positions: Map<HTMLElement, RowPosition> | null = null;
   let disposed = false;
+  let held = false;
   const reducedMotion = parent.ownerDocument.defaultView?.matchMedia(
     "(prefers-reduced-motion: reduce)",
   );
@@ -138,7 +139,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
 
   return {
     update(animate: boolean) {
-      if (disposed) return;
+      if (disposed || held) return;
       // A hidden list (the closed narrow sheet stays mounted) reports zero
       // offsets, which would make the first pass after it opens animate every row.
       if (parent.getClientRects().length === 0) {
@@ -282,6 +283,19 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
         ),
         scrollTop: scroller?.scrollTop ?? 0,
       };
+    },
+    hold() {
+      suspend();
+      held = true;
+    },
+    settle(changeLayout: () => void) {
+      this.release();
+      try {
+        changeLayout();
+      } finally {
+        held = false;
+        this.update(false);
+      }
     },
     suspend,
     dispose() {

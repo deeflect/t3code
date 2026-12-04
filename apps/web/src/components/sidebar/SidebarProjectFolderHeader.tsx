@@ -79,6 +79,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       <button
         type="button"
         data-sidebar-row={rowId}
+        data-reorder-project={group.archived ? undefined : group.projectKey}
+        data-pin-bucket={group.pinned}
         aria-expanded={!collapsed}
         onClick={() => props.onToggle(group)}
         onContextMenu={(event) => {

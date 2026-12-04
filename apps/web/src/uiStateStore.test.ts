@@ -84,12 +84,20 @@ describe("uiStateStore pure functions", () => {
     const keyALocal = "env-local:proj-a";
     const keyARemote = "env-remote:proj-a";
     const keyB = "env-local:proj-b";
-    const keyC = "env-local:proj-c";
-    const currentOrder = [keyALocal, keyARemote, keyB, keyC];
+    const groupA = [keyALocal, keyARemote];
+    const groupC = ["env-local:proj-c", "env-remote:proj-c"];
+    const currentOrder = [...groupA, keyB, ...groupC];
 
-    const next = reorderProjects(makeUiState(), currentOrder, [keyALocal, keyARemote], [keyC]);
-
-    expect(next.projectOrder).toEqual([keyB, keyC, keyALocal, keyARemote]);
+    expect(reorderProjects(makeUiState(), currentOrder, groupA, groupC).projectOrder).toEqual([
+      keyB,
+      ...groupC,
+      ...groupA,
+    ]);
+    expect(reorderProjects(makeUiState(), currentOrder, groupC, groupA).projectOrder).toEqual([
+      ...groupC,
+      ...groupA,
+      keyB,
+    ]);
   });
 });
 

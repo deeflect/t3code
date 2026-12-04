@@ -773,6 +773,34 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @layer components {
+  [data-project-sorting],
+  [data-project-sorting] * {
+    cursor: grabbing !important;
+  }
+
+  [data-project-dragging] {
+    position: relative;
+    z-index: 20;
+    transition: none !important;
+  }
+
+  /* One surface spans the folder header, its threads, and the gaps between them. */
+  [data-project-dragging="head"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: var(--project-drag-height);
+    z-index: -1;
+    pointer-events: none;
+    @apply rounded-(--control-radius) bg-popover shadow-lg ring-1 ring-border;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-project-sibling] {
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
   /* AnimatedHeight owns resizing for its contents. Nested collapsibles must
      expose their final layout immediately, otherwise each animation frame
      restarts the parent's transition and the dialog trails behind its content. */

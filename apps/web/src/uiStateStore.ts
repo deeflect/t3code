@@ -322,38 +322,22 @@ export function reorderProjects(
   draggedProjectIds: readonly string[],
   targetProjectIds: readonly string[],
 ): UiState {
-  if (draggedProjectIds.length === 0) {
-    return state;
-  }
   const draggedSet = new Set(draggedProjectIds);
   const targetSet = new Set(targetProjectIds);
-  if (draggedProjectIds.every((id) => targetSet.has(id))) {
+  if (draggedProjectIds.some((id) => targetSet.has(id))) {
     return state;
   }
-
-  const originalTargetIndex = currentProjectOrder.findIndex((id) => targetSet.has(id));
-  if (originalTargetIndex < 0) {
+  const isDragged = (id: string) => draggedSet.has(id);
+  const isTarget = (id: string) => targetSet.has(id);
+  const source = currentProjectOrder.findIndex(isDragged);
+  const target = currentProjectOrder.findIndex(isTarget);
+  if (source < 0 || target < 0) {
     return state;
   }
-
-  const projectOrder = [...currentProjectOrder];
-
-  const removed: string[] = [];
-  let draggedBeforeTarget = 0;
-  for (let i = projectOrder.length - 1; i >= 0; i--) {
-    if (draggedSet.has(projectOrder[i]!)) {
-      removed.unshift(projectOrder.splice(i, 1)[0]!);
-      if (i < originalTargetIndex) {
-        draggedBeforeTarget++;
-      }
-    }
-  }
-  if (removed.length === 0) {
-    return state;
-  }
-
-  const insertIndex = originalTargetIndex - Math.max(0, draggedBeforeTarget - 1);
-  projectOrder.splice(insertIndex, 0, ...removed);
+  const projectOrder = currentProjectOrder.filter((id) => !isDragged(id));
+  const insertIndex =
+    source < target ? projectOrder.findLastIndex(isTarget) + 1 : projectOrder.findIndex(isTarget);
+  projectOrder.splice(insertIndex, 0, ...currentProjectOrder.filter(isDragged));
   return {
     ...state,
     projectOrder,
