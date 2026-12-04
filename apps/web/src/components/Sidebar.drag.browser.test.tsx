@@ -105,7 +105,9 @@ it("shows the titled preview inside and outside search results from a collapsed 
     ).toBe(second.title);
   });
   await act(() =>
-    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true })),
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true }),
+    ),
   );
   await vi.waitFor(() => {
     expect(document.querySelector('body > div[aria-hidden="true"].pointer-events-none')).toBeNull();
@@ -281,7 +283,14 @@ it.each(["folders", "picker"] as const)(
       }
       await act(() => {
         if (finish === "Escape") {
-          document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              code: "Escape",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
         } else if (finish === "pointercancel") {
           document.dispatchEvent(pointer("pointercancel", x, across));
         } else {

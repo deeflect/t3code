@@ -379,8 +379,8 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       const existing = yield* fs.readLink(link).pipe(
         Effect.map((value): string | undefined => path.resolve(path.dirname(link), value)),
         Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-        // An empty folder or 0-byte file is the harness's placeholder from a launch without the link.
-        // Non-empty files or folders are never deleted.
+        // An empty folder or 0-byte file is the harness's placeholder from a launch without the link
+        // (the CLI writes a 0-byte mcp_config.json). Non-empty files or folders are never deleted.
         Effect.catch((error) =>
           Effect.tryPromise({
             try: async () => {
@@ -447,7 +447,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
       const target = path.join(input.userHome, ".gemini", ...segments);
       yield* Effect.gen(function* () {
         const current = yield* readOptional(link);
-        if (current !== undefined && current !== copies[key]) {
+        if (current !== undefined && current !== "" && current !== copies[key]) {
           delete copies[key];
           return;
         }
