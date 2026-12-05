@@ -21,8 +21,8 @@ import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
 const resumeCompactionThresholds = new Map([
   ["claudeAgent", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 70 * 60_000 }],
-  ["antigravity", { minTokens: 250_000, fallbackMs: 10 * 60_000 }],
-  ["codex", { minTokens: 250_000, fallbackMs: 20 * 60_000 }],
+  ["antigravity", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 40 * 60_000 }],
+  ["codex", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 20 * 60_000 }],
 ]);
 
 // A typed `/compact`, with or without instructions, is already the compaction. Queueing a

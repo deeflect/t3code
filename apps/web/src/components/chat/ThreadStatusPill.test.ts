@@ -39,7 +39,7 @@ it("estimates for drivers with cache thresholds and skips unknown ones", () => {
     kind: "estimated",
     lastUsedAt,
     fadingAfterMs: 5 * 60_000,
-    coldAfterMs: 60 * 60_000,
+    coldAfterMs: 120 * 60_000,
   });
   expect(
     resolveThreadPromptCache({ driver: "grok", updatedAt, promptCacheTtlMs: undefined }),
@@ -105,16 +105,17 @@ it("aligns Antigravity pill percentage and rows to the active model pool", () =>
     ["claude-gpt-5h", 0],
     ["claude-gpt-7d", 50],
   ]);
-  expect(claude.tightest?.left).toBe(0);
+  expect(claude.tightest?.key).toBe("claude-gpt-7d");
+  expect(claude.tightest?.left).toBe(50);
 });
 
-it("does not let overflow credit or spend caps override plan windows in the pill", () => {
+it("prefers weekly over 5h session windows in the pill and falls back to monthly when no weekly exists", () => {
   const codex = makeProvider("codex", [
-    { id: "primary", kind: "session", label: "Session", usedPercent: 10 },
+    { id: "primary", kind: "session", label: "Session", usedPercent: 90 },
     { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 25 },
     { id: "individual", kind: "monthly", label: "Monthly credit limit", usedPercent: 100 },
   ]);
-  const result = resolveThreadStatusLimits(
+  const codexResult = resolveThreadStatusLimits(
     {
       providerInstanceId: codex.instanceId,
       model: "gpt-6.2-astra",
@@ -123,7 +124,22 @@ it("does not let overflow credit or spend caps override plan windows in the pill
     },
     lastUsedAt,
   );
-  expect(result.limits.map((l) => l.key)).toEqual(["primary", "secondary", "individual"]);
-  expect(result.tightest?.key).toBe("secondary");
-  expect(result.tightest?.left).toBe(75);
+  expect(codexResult.limits.map((l) => l.key)).toEqual(["primary", "secondary", "individual"]);
+  expect(codexResult.tightest?.key).toBe("secondary");
+  expect(codexResult.tightest?.left).toBe(75);
+
+  const cursor = makeProvider("cursor", [
+    { id: "autoPercentUsed", kind: "monthly", label: "Cursor Models", usedPercent: 15 },
+  ]);
+  const cursorResult = resolveThreadStatusLimits(
+    {
+      providerInstanceId: cursor.instanceId,
+      model: "grok-4.7",
+      providers: [cursor],
+      sources: [],
+    },
+    lastUsedAt,
+  );
+  expect(cursorResult.tightest?.key).toBe("autoPercentUsed");
+  expect(cursorResult.tightest?.left).toBe(85);
 });

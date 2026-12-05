@@ -18834,7 +18834,7 @@
   "0f2f621b14cb9594": "Expandido",
   "ac6e0ccffc526b89": "Abre primeiro os pull requests vinculados. Caso contrário, abre Alterações para edições em pelo menos 3 arquivos ou 50 linhas.",
   "04f0afcb696860e0": "Redefinir os painéis proativos para o padrão",
-  "da4fd60cccebcaab": "Ao voltar, se o cache tiver expirado, você verá a opção de compactar a thread a partir de 200.000 tokens no Claude ou de 250.000 no Antigravity e no Codex. Só o Claude permite compactar antes de o cache expirar e alterar essa configuração por instância.",
+  "bbb2d302c61fe28f": "Ao voltar, se o cache tiver expirado, você verá a opção de compactar a thread a partir de 200.000 tokens no Claude, no Antigravity e no Codex. Só o Claude permite compactar antes de o cache expirar e alterar essa configuração por instância.",
   "c4187917b1a58a7f": "Redefinir a compactação de threads ociosas para o padrão",
   "e4ca6af30278cfd4": "Novos projetos",
   "684552d8719c3a60": "Deixe vazio para usar \"~/\" quando o navegador de Adicionar projeto abrir.",

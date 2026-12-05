@@ -18862,7 +18862,7 @@
   "0f2f621b14cb9594": "Ausgeklappt",
   "ac6e0ccffc526b89": "Verknüpfte Pull Requests zuerst öffnen. Andernfalls „Änderungen“ bei Bearbeitungen an mindestens 3 Dateien oder 50 Zeilen öffnen.",
   "04f0afcb696860e0": "Proaktive Panels auf Standard zurücksetzen",
-  "da4fd60cccebcaab": "Wenn du zurückkehrst und der Cache abgelaufen ist, wird die Komprimierung ab 200.000 Tokens für Claude oder 250.000 für Antigravity und Codex angeboten. Nur Claude unterstützt die Komprimierung vor Ablauf des Caches und eigene Einstellungen pro Instanz.",
+  "bbb2d302c61fe28f": "Wenn du zurückkehrst und der Cache abgelaufen ist, wird die Komprimierung ab 200.000 Tokens für Claude, Antigravity und Codex angeboten. Nur Claude unterstützt die Komprimierung vor Ablauf des Caches und eigene Einstellungen pro Instanz.",
   "c4187917b1a58a7f": "Inaktive Threads komprimieren auf Standard zurücksetzen",
   "e4ca6af30278cfd4": "Neue Projekte",
   "684552d8719c3a60": "Leer lassen, um „~/“ zu verwenden, wenn sich der Dialog „Projekt hinzufügen“ öffnet.",

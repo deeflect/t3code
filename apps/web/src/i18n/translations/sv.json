@@ -18703,7 +18703,7 @@
   "0f2f621b14cb9594": "Utfällda",
   "ac6e0ccffc526b89": "Öppna länkade pull requests först. Annars öppnas Ändringar för redigeringar av minst 3 filer eller 50 rader.",
   "04f0afcb696860e0": "Återställ proaktiva paneler till standard",
-  "da4fd60cccebcaab": "När du återvänder till en tråd vars cache har löpt ut erbjuds komprimering från 200 000 token för Claude eller 250 000 för Antigravity och Codex. Endast Claude stöder komprimering innan cachen löper ut och egna inställningar per instans.",
+  "bbb2d302c61fe28f": "När du återvänder till en tråd vars cache har löpt ut erbjuds komprimering från 200 000 token för Claude, Antigravity och Codex. Endast Claude stöder komprimering innan cachen löper ut och egna inställningar per instans.",
   "c4187917b1a58a7f": "Återställ komprimering av inaktiva trådar till standard",
   "e4ca6af30278cfd4": "Nya projekt",
   "684552d8719c3a60": "Lämna tomt för att använda ”~/” när bläddraren Lägg till projekt öppnas.",

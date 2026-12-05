@@ -1,3 +1,4 @@
+import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import { isOverflowUsageWindow, remainingPercent } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
@@ -40,7 +41,7 @@ const ESTIMATED_CACHE_BY_DRIVER: Readonly<
   Record<string, { readonly fadingAfterMs: number; readonly coldAfterMs: number }>
 > = {
   codex: { fadingAfterMs: 10 * 60_000, coldAfterMs: 90 * 60_000 },
-  antigravity: { fadingAfterMs: 5 * 60_000, coldAfterMs: 60 * 60_000 },
+  antigravity: { fadingAfterMs: 5 * 60_000, coldAfterMs: 120 * 60_000 },
   // shortcut: opencode.db has sparse >10m gaps (10-30m 92%, 30-60m 84%); refine once herdr-trace gathers more.
   opencode: { fadingAfterMs: 10 * 60_000, coldAfterMs: 60 * 60_000 },
   // shortcut: xAI publishes no fixed KV TTL and local ~/.grok has 0 multi-turn gaps; refine from herdr-trace turns.
@@ -135,10 +136,18 @@ function CacheWarmth({
 
 export interface ThreadStatusLimitRow {
   readonly key: string;
+  readonly kind: ServerProviderUsageWindow["kind"];
   readonly label: string;
   readonly left: number;
   readonly resetsAt: number | null;
   readonly overflow: boolean;
+}
+
+function lowestRemaining(rows: readonly ThreadStatusLimitRow[]): ThreadStatusLimitRow | null {
+  return rows.reduce<ThreadStatusLimitRow | null>(
+    (lowest, limit) => (lowest === null || limit.left < lowest.left ? limit : lowest),
+    null,
+  );
 }
 
 export function resolveThreadStatusLimits(
@@ -162,6 +171,7 @@ export function resolveThreadStatusLimits(
           const driver = window.members[0]?.account.driver ?? provider?.driver;
           return {
             key: window.id,
+            kind: window.kind,
             label: window.label,
             left: window.remainingPercent,
             resetsAt: nextPoolReset(window, now)?.at ?? null,
@@ -171,6 +181,7 @@ export function resolveThreadStatusLimits(
       : resolved && limitsNotice(resolved.limits) === null
         ? resolved.limits.windows.map((window) => ({
             key: window.id,
+            kind: window.kind,
             label: window.label,
             left: remainingPercent(window),
             resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
@@ -181,6 +192,7 @@ export function resolveThreadStatusLimits(
         : []),
     ...resolveThreadHttpQuotas(usage.providerInstanceId, usage.sources).map(({ key, window }) => ({
       key,
+      kind: window.kind,
       label: window.label,
       left: remainingPercent(window),
       resetsAt: window.resetsAt ? Date.parse(window.resetsAt) : null,
@@ -189,14 +201,14 @@ export function resolveThreadStatusLimits(
   ];
   const primary = limits.filter((limit) => !limit.overflow);
   const candidates = primary.length > 0 ? primary : limits;
-  const tightest = candidates.reduce<ThreadStatusLimitRow | null>(
-    (lowest, limit) => (lowest === null || limit.left < lowest.left ? limit : lowest),
-    null,
-  );
+  const tightest =
+    lowestRemaining(candidates.filter((limit) => limit.kind === "weekly")) ??
+    lowestRemaining(candidates.filter((limit) => limit.kind === "monthly")) ??
+    lowestRemaining(candidates);
   return { limits, tightest };
 }
 
-/** The thread's prompt cache and tightest usage limit in the title bar; opens every limit, its reset, and the context window. */
+/** The thread's prompt cache and primary (weekly-first) usage limit in the title bar; opens every limit, its reset, and the context window. */
 export function ThreadStatusPill({
   usage,
   cache,

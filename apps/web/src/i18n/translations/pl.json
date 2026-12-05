@@ -20231,7 +20231,7 @@
   "0f2f621b14cb9594": "Rozwinięte",
   "ac6e0ccffc526b89": "Najpierw otwieraj powiązane pull requesty. Poza tym otwieraj Zmiany dla edycji w co najmniej 3 plikach lub 50 wierszach.",
   "04f0afcb696860e0": "Zresetuj proaktywne panele do domyślnych",
-  "da4fd60cccebcaab": "Po powrocie do wątku z wygasłą pamięcią podręczną otrzymasz propozycję kompakcji od 200 000 tokenów dla Claude lub 250 000 dla Antigravity i Codex. Tylko Claude obsługuje kompakcję przed wygaśnięciem pamięci podręcznej i zmianę tego ustawienia dla poszczególnych instancji.",
+  "bbb2d302c61fe28f": "Po powrocie do wątku z wygasłą pamięcią podręczną otrzymasz propozycję kompakcji od 200 000 tokenów dla Claude, Antigravity i Codex. Tylko Claude obsługuje kompakcję przed wygaśnięciem pamięci podręcznej i zmianę tego ustawienia dla poszczególnych instancji.",
   "c4187917b1a58a7f": "Zresetuj kompaktowanie bezczynnych wątków do domyślnych",
   "e4ca6af30278cfd4": "Nowe projekty",
   "684552d8719c3a60": "Zostaw puste, aby użyć \"~/\" przy otwarciu okna dodawania projektu.",

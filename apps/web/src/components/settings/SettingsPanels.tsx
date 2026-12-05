@@ -1856,7 +1856,7 @@ function ScopedCompactIdleThreadsRow() {
       settingKeys={["idleCompaction", "compactIdleThreads"]}
       mixed={idleCompaction.mixed}
       {...setting("compact-idle-threads")}
-      description={gt`When you return, offer to compact a thread with an expired cache at 200,000 tokens for Claude or 250,000 for Antigravity and Codex. Only Claude supports compaction before cache expiry and per-instance overrides.`}
+      description={gt`When you return, offer to compact a thread with an expired cache at 200,000 tokens for Claude, Antigravity, and Codex. Only Claude supports compaction before cache expiry and per-instance overrides.`}
       resetAction={
         globalIdleCompaction(settings) !== globalIdleCompaction(DEFAULT_UNIFIED_SETTINGS) ? (
           <SettingResetButton

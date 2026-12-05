@@ -267,8 +267,8 @@ describe("compactBeforeSendTokens", () => {
 
   it.each([
     { driver: "claudeAgent", source: claude, tokens: 200_000, minutes: 70 },
-    { driver: "antigravity", source: antigravity, tokens: 250_000, minutes: 10 },
-    { driver: "codex", source: codex, tokens: 250_000, minutes: 20 },
+    { driver: "antigravity", source: antigravity, tokens: 200_000, minutes: 40 },
+    { driver: "codex", source: codex, tokens: 200_000, minutes: 20 },
   ])(
     "uses the $driver token threshold and cache window on return",
     ({ driver, source, tokens, minutes }) => {

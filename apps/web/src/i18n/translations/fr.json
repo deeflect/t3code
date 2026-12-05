@@ -18904,7 +18904,7 @@
   "0f2f621b14cb9594": "Développés",
   "ac6e0ccffc526b89": "Ouvre d’abord les pull requests associées. Sinon, ouvre Modifications pour des changements touchant au moins 3 fichiers ou 50 lignes.",
   "04f0afcb696860e0": "Réinitialiser les panneaux proactifs à la valeur par défaut",
-  "da4fd60cccebcaab": "À votre retour, si le cache a expiré, la compaction du fil est proposée à partir de 200 000 jetons pour Claude ou de 250 000 pour Antigravity et Codex. Seul Claude permet de compacter avant l’expiration du cache et de modifier ce réglage par instance.",
+  "bbb2d302c61fe28f": "À votre retour, si le cache a expiré, la compaction du fil est proposée à partir de 200 000 jetons pour Claude, Antigravity et Codex. Seul Claude permet de compacter avant l’expiration du cache et de modifier ce réglage par instance.",
   "c4187917b1a58a7f": "Réinitialiser le compactage des fils inactifs à la valeur par défaut",
   "e4ca6af30278cfd4": "Nouveaux projets",
   "684552d8719c3a60": "Laissez vide pour utiliser « ~/ » à l’ouverture du navigateur Ajouter un projet.",

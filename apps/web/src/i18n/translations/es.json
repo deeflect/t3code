@@ -18804,7 +18804,7 @@
   "0f2f621b14cb9594": "Expandidos",
   "ac6e0ccffc526b89": "Abre primero las pull requests vinculadas. Si no hay, abre Cambios cuando se editan al menos 3 archivos o 50 líneas.",
   "04f0afcb696860e0": "Restablecer los paneles proactivos al valor predeterminado",
-  "da4fd60cccebcaab": "Al volver, si la caché ha caducado, se ofrece compactar el hilo a partir de 200 000 tokens en Claude o 250 000 en Antigravity y Codex. Solo Claude permite compactar antes de que caduque la caché y cambiar este ajuste por instancia.",
+  "bbb2d302c61fe28f": "Al volver, si la caché ha caducado, se ofrece compactar el hilo a partir de 200 000 tokens en Claude, Antigravity y Codex. Solo Claude permite compactar antes de que caduque la caché y cambiar este ajuste por instancia.",
   "c4187917b1a58a7f": "Restablecer la compactación de hilos inactivos al valor predeterminado",
   "e4ca6af30278cfd4": "Proyectos nuevos",
   "684552d8719c3a60": "Déjalo vacío para usar \"~/\" cuando se abra el explorador de Añadir proyecto.",

@@ -18580,7 +18580,7 @@
   "0f2f621b14cb9594": "Expanded",
   "ac6e0ccffc526b89": "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
   "04f0afcb696860e0": "Reset proactive panels to default",
-  "da4fd60cccebcaab": "When you return, offer to compact a thread with an expired cache at 200,000 tokens for Claude or 250,000 for Antigravity and Codex. Only Claude supports compaction before cache expiry and per-instance overrides.",
+  "bbb2d302c61fe28f": "When you return, offer to compact a thread with an expired cache at 200,000 tokens for Claude, Antigravity, and Codex. Only Claude supports compaction before cache expiry and per-instance overrides.",
   "c4187917b1a58a7f": "Reset compact idle threads to default",
   "e4ca6af30278cfd4": "New projects",
   "684552d8719c3a60": "Leave empty to use \"~/\" when the Add Project browser opens.",
