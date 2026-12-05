@@ -11321,11 +11321,6 @@
       ]
     }
   ],
-  "244d7e88e9806b53": [["label"], ": ", ["pct"], "% left"],
-  "dba572db40388722": [["label"], ": Error"],
-  "00c9e22ba6e79168": [["count"], " free resets"],
-  "956bbf714c7aa12a": "Refresh usage",
-  "99466c8c5f732592": "Open full Usage",
   "da26d922c7e1895b": ["Forcer l’arrêt de ", ["name"]],
   "c4664e872a13bbbb": "Filtrer les fils par environnement",
   "52df2c66071357de": "Filtrer les fils par projet",

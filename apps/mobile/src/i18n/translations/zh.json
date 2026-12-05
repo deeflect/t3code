@@ -10305,11 +10305,6 @@
       ]
     }
   ],
-  "244d7e88e9806b53": [["label"], ": ", ["pct"], "% left"],
-  "dba572db40388722": [["label"], ": Error"],
-  "00c9e22ba6e79168": [["count"], " free resets"],
-  "956bbf714c7aa12a": "Refresh usage",
-  "99466c8c5f732592": "Open full Usage",
   "da26d922c7e1895b": ["强制停止 ", ["name"]],
   "c4664e872a13bbbb": "按环境筛选会话",
   "52df2c66071357de": "按项目筛选会话",
