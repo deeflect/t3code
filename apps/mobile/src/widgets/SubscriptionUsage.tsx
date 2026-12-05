@@ -21,6 +21,7 @@ import type { SubscriptionUsageSnapshot as SubscriptionUsageProps } from "./subs
 type UsageConfiguration = {
   codexPeriod?: "auto" | "session" | "weekly";
   claudePeriod?: "auto" | "session" | "weekly";
+  antigravityPeriod?: "auto" | "session" | "weekly";
 };
 
 function SubscriptionUsage(
@@ -80,10 +81,13 @@ function SubscriptionUsage(
   ];
   const columns = providers.map((provider) => {
     const stale = provider.windows.length > 0 && now >= provider.expiresAt;
-    const period =
-      widgetEnvironment.configuration?.[
-        provider.name === "Claude" ? "claudePeriod" : "codexPeriod"
-      ] ?? "auto";
+    const periodKey =
+      provider.name === "Claude"
+        ? "claudePeriod"
+        : provider.name === "Antigravity"
+          ? "antigravityPeriod"
+          : "codexPeriod";
+    const period = widgetEnvironment.configuration?.[periodKey] ?? "auto";
     const windows = stale
       ? []
       : provider.windows.filter((window) => period === "auto" || window.kind === period);
@@ -117,10 +121,12 @@ function SubscriptionUsage(
         : provider.detail;
     const hiddenCount =
       (period === "auto" ? (provider.totalWindows ?? windows.length) : windows.length) - limit;
+    const barColor =
+      provider.colors?.[appearance] ?? (provider.name === "Claude" ? "#d97757" : "#8e8e93");
     const barModifiers = [
       progressViewStyle("linear"),
       frame({ height: 4 }),
-      ...(monochrome ? [] : [tint(provider.name === "Claude" ? "#d97757" : "#8e8e93")]),
+      ...(monochrome ? [] : [tint(barColor)]),
     ];
     if (accessory) {
       return (
@@ -292,7 +298,7 @@ function SubscriptionUsage(
           {columns}
         </VStack>
       ) : (
-        <HStack alignment="top" spacing={16}>
+        <HStack alignment="top" spacing={providers.length > 2 ? 10 : 16}>
           {columns}
         </HStack>
       )}

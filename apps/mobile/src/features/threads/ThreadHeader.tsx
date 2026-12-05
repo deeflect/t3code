@@ -1,4 +1,11 @@
+import { useNavigation } from "@react-navigation/native";
+import {
+  resolveThreadStatusLimits,
+  type ThreadPromptCache,
+  type ThreadStatusUsageInput,
+} from "@t3tools/client-runtime/state/thread-status-usage";
 import { useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -18,6 +25,9 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { useNowMinuteMs } from "../../lib/clock";
+import { openSettings } from "../settings/settings-navigation";
+import { ThreadStatusPillButton, ThreadStatusSheet } from "./ThreadStatusPill";
 import {
   threadTerminalMenu,
   useThreadGitMenuDefinition,
@@ -34,9 +44,15 @@ export function ThreadHeader(props: {
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly statusUsage?: ThreadStatusUsageInput | null;
+  readonly promptCache?: ThreadPromptCache | null;
+  readonly onCompactContext?: (() => void) | null;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation();
+  const now = useNowMinuteMs();
+  const [statusSheetOpen, setStatusSheetOpen] = useState(false);
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
@@ -80,25 +96,50 @@ export function ThreadHeader(props: {
     });
   }
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const statusUsage = props.statusUsage ?? null;
+  const promptCache = props.promptCache ?? null;
+  const hasStatusPill =
+    statusUsage !== null &&
+    (promptCache !== null || resolveThreadStatusLimits(statusUsage, now).tightest !== null);
 
   return (
-    <AppBar
-      title={props.title}
-      subtitle={props.subtitle}
-      onBackToList={goBack}
-      onCompose={props.draft ? undefined : startNewTask}
-      backInSplitView={
-        props.onReturnToThread
-          ? {
-              accessibilityLabel: gt`Return to chat`,
-              icon: "chevron.left",
-              onPress: props.onReturnToThread,
-            }
-          : undefined
-      }
-      actions={actions}
-      menus={menus}
-      hideBottomBorder
-    />
+    <>
+      <AppBar
+        title={props.title}
+        subtitle={props.subtitle}
+        onBackToList={goBack}
+        onCompose={props.draft ? undefined : startNewTask}
+        backInSplitView={
+          props.onReturnToThread
+            ? {
+                accessibilityLabel: gt`Return to chat`,
+                icon: "chevron.left",
+                onPress: props.onReturnToThread,
+              }
+            : undefined
+        }
+        actions={actions}
+        menus={menus}
+        trailing={
+          hasStatusPill && statusUsage !== null ? (
+            <ThreadStatusPillButton
+              usage={statusUsage}
+              cache={promptCache}
+              onPress={() => setStatusSheetOpen(true)}
+            />
+          ) : undefined
+        }
+        hideBottomBorder
+      />
+      {statusSheetOpen && statusUsage !== null ? (
+        <ThreadStatusSheet
+          usage={statusUsage}
+          cache={promptCache}
+          onCompact={props.onCompactContext ?? null}
+          onOpenUsage={() => openSettings(navigation, "SettingsUsage")}
+          onClose={() => setStatusSheetOpen(false)}
+        />
+      ) : null}
+    </>
   );
 }

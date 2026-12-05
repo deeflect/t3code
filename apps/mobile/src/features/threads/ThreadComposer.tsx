@@ -83,7 +83,9 @@ import {
   ComposerInlineControl,
   ComposerToolbarRow,
 } from "../../components/ComposerToolbar";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatTokens } from "@t3tools/shared/usageFormat";
+import { ComposerContextUsage } from "./ComposerContextUsage";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
 import {
   composerStripAttachments,
@@ -156,6 +158,8 @@ export interface ThreadComposerProps {
     readonly keepFullHistory: boolean;
     readonly toggleKeepFullHistory: () => void;
   } | null;
+  readonly contextWindow?: ContextWindowSnapshot | null;
+  readonly onCompactContext?: (() => void) | null;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
@@ -764,6 +768,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  const contextUsageControl =
+    !props.isDraft && props.contextWindow != null && queuedEdit === null ? (
+      <ComposerContextUsage
+        size={usesLargeControls ? "large" : "regular"}
+        usedTokens={props.contextWindow.usedTokens}
+        usedPercentage={props.contextWindow.usedPercentage}
+        maxTokens={props.contextWindow.maxTokens ?? null}
+        onCompact={props.hasCompactableConversation ? (props.onCompactContext ?? null) : null}
+      />
+    ) : null;
+
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
@@ -888,7 +903,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     minWidth:
                       compactEditor.isExpanded ||
                       stripAttachments.length > 0 ||
-                      compactControl !== null
+                      compactControl !== null ||
+                      contextUsageControl !== null
                         ? 0
                         : INLINE_EDITOR_MIN_WIDTH,
                   },
@@ -1077,6 +1093,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
+                  {contextUsageControl}
                   {modelControl}
                 </Animated.View>
                 <ComposerDictationStartAction

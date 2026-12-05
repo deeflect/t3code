@@ -78,4 +78,33 @@ describe("subscription widget snapshots", () => {
     expect(snapshot.providers[0]?.detail).toBe("Subscription remaining");
     expect(snapshot.providers[0]?.windows[0]?.remaining).toBe(20);
   });
+
+  it("includes Antigravity limits alongside Codex and Claude", () => {
+    const snapshot = buildSubscriptionUsageSnapshot(
+      presentations([
+        provider({
+          instanceId: ProviderInstanceId.make("antigravity"),
+          driver: ProviderDriverKind.make("antigravity"),
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini 7d",
+                usedPercent: 15,
+                resetsAt: "2026-09-12T12:00:00.000Z",
+              },
+            ],
+          },
+        }),
+      ]),
+      deepLink,
+    );
+    expect(snapshot.providers).toHaveLength(1);
+    expect(snapshot.providers[0]).toMatchObject({
+      name: "Antigravity",
+      windows: [{ label: "Gemini 7d", remaining: 85 }],
+    });
+  });
 });

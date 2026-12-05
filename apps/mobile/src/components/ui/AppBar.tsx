@@ -4,7 +4,7 @@ import { Toolbar } from "./Toolbar";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import type { HeaderBarButtonMailSearchToolbarItem, SearchBarCommands } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
-import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { isValidElement, use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
@@ -282,7 +282,11 @@ export function AppBar(props: AppBarProps) {
             ),
           )}
           {visibleMenus.map(createNativeHeaderMenu)}
-          {props.trailing}
+          {props.trailing ? (
+            <Toolbar.Custom>
+              {isValidElement(props.trailing) ? props.trailing : <View>{props.trailing}</View>}
+            </Toolbar.Custom>
+          ) : null}
           {props.confirm?.loading ? (
             <Toolbar.Custom>
               <View

@@ -117,6 +117,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { HomeUsageStrip } from "./HomeUsageStrip";
 import { deriveHomeEmptyState } from "./home-empty-state";
 
 interface HomeScreenProps {
@@ -801,6 +802,10 @@ export function HomeScreen(props: HomeScreenProps) {
           onProjectChange={props.onProjectChange}
         />
       ) : null}
+      <HomeUsageStrip
+        gutter={sidebarSurface ? 8 : 0}
+        selectedEnvironmentId={props.selectedEnvironmentId}
+      />
     </>
   );
 

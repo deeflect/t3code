@@ -381,6 +381,18 @@ function isInlineCodeFileLink(code: string, fileLink: RegExp): boolean {
   return fileLink.test(code) || (/\s/.test(code) && inlineCodeFilePathCandidate(code) !== null);
 }
 
+/** An inline code span that is nothing but a web address, so it can open like a written link. */
+function inlineCodeUrl(codeText: string): string | null {
+  const text = codeText.trim();
+  if (!/^https?:\/\/\S+$/.test(text) || /[<>`]/.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 export function markdownWithInlineFileLinks(markdown: string, fileLink: RegExp): string {
   return transformNativeMarkdown(markdown, fileLink, false);
 }
@@ -392,29 +404,31 @@ function transformNativeMarkdown(
 ): string {
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
   let linkFiles = false;
-  if (fileLink) {
-    for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
-      if (
-        isInlineCodeFileLink(code!.replace(INLINE_CODE_SOURCE_CONTINUATION, " ").trim(), fileLink)
-      ) {
-        linkFiles = true;
-        break;
-      }
+  let linkUrls = false;
+  for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
+    const normalized = code!.replace(INLINE_CODE_SOURCE_CONTINUATION, " ").trim();
+    if (fileLink && !linkFiles && isInlineCodeFileLink(normalized, fileLink)) {
+      linkFiles = true;
     }
+    if (!linkUrls && inlineCodeUrl(normalized) !== null) {
+      linkUrls = true;
+    }
+    if ((!fileLink || linkFiles) && linkUrls) break;
   }
   const linkProseFiles = fileLink !== undefined && absoluteFilePathMatches(markdown).length > 0;
-  if (!linkFiles && !linkProseFiles && !breakTables) return markdown;
+  if (!linkFiles && !linkUrls && !linkProseFiles && !breakTables) return markdown;
   const [, source] = splitLeadingBom(markdown);
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
   const visit = (node: MarkdownNode) => {
-    if (linkFiles && node.type === "inlineCode") {
+    if ((linkFiles || linkUrls) && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       const code = node.value.replace(INLINE_CODE_LINE_ENDING, " ");
       const escaped = code.replace(/[\\[\]&|]/g, "\\$&");
       if (
+        linkFiles &&
         start !== undefined &&
         end !== undefined &&
         fileLink !== undefined &&
@@ -430,6 +444,18 @@ function transformNativeMarkdown(
         edits.push(edit);
         fileEdits.push(edit);
         if (code.includes("|")) rewritesPipe = true;
+      } else if (linkUrls && start !== undefined && end !== undefined) {
+        const url = inlineCodeUrl(code);
+        if (url !== null) {
+          const edit = {
+            start,
+            end,
+            content: `[\`${url}\`](<${url}>)`,
+          };
+          edits.push(edit);
+          fileEdits.push(edit);
+          if (url.includes("|")) rewritesPipe = true;
+        }
       }
     } else if (
       linkProseFiles &&

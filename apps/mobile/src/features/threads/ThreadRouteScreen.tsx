@@ -1332,6 +1332,29 @@ function ThreadRouteContent(
     selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
       ?.workspacePreparation?.type === "worktree";
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const statusUsage =
+    serverConfig !== null
+      ? {
+          providerInstanceId:
+            composer.modelSelection?.instanceId ?? selectedThread.modelSelection.instanceId,
+          model: composer.modelSelection?.model ?? selectedThread.modelSelection.model,
+          providers: serverConfig.providers,
+          sources: serverConfig.usageLimitSources ?? [],
+          contextWindow: composer.contextWindow,
+        }
+      : null;
+  const canCompactContext =
+    canOperateThread &&
+    routeConnectionState === "connected" &&
+    !composer.activeThreadBusy &&
+    !composer.runlessWorkActive &&
+    !composer.isCompacting &&
+    composer.contextWindow !== null;
+  const onCompactContext = canCompactContext
+    ? () => {
+        void composer.onSendCommand("/compact");
+      }
+    : null;
   return (
     <>
       {inspectorHeader}
@@ -1366,6 +1389,9 @@ function ThreadRouteContent(
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}
+              statusUsage={statusUsage}
+              promptCache={composer.promptCache}
+              onCompactContext={onCompactContext}
             />
           )
         }
@@ -1393,6 +1419,8 @@ function ThreadRouteContent(
         }
         isCompacting={composer.isCompacting}
         compactBeforeSend={composer.compactBeforeSend}
+        contextWindow={composer.contextWindow}
+        onCompactContext={onCompactContext}
         runlessWorkActive={composer.runlessWorkActive}
         extensionStatuses={composer.extensionStatuses}
         providerSubagentStatus={composer.providerSubagentStatus}

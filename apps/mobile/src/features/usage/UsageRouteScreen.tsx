@@ -55,6 +55,7 @@ import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
+import { UsageHarnessTraceSection } from "./UsageHarnessTraceSection";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
@@ -412,6 +413,14 @@ function UsageScreen(props: {
                         />
                         <CostSection merged={merged} wide={wide} />
                         <ModelsSection merged={merged} metric={metric} columns={wide ? 2 : 1} />
+                        {selectedEnvironments.map((environment) => (
+                          <UsageHarnessTraceSection
+                            key={environment.environmentId}
+                            environmentId={environment.environmentId}
+                            days={windowDays}
+                            label={selectedEnvironments.length > 1 ? environment.label : undefined}
+                          />
+                        ))}
                       </UsageUpdating>
                     </>
                   )}

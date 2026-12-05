@@ -491,6 +491,10 @@
       "types": "./src/state/threadStatus.ts",
       "default": "./src/state/threadStatus.ts"
     },
+    "./state/thread-status-usage": {
+      "types": "./src/state/threadStatusUsage.ts",
+      "default": "./src/state/threadStatusUsage.ts"
+    },
     "./state/thread-list-environments": {
       "types": "./src/state/threadListEnvironments.ts",
       "default": "./src/state/threadListEnvironments.ts"

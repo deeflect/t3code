@@ -5,7 +5,12 @@ import * as Dialog from "../components/ui/Dialog";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { readEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
-import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
+import {
+  compactBeforeSendTokens,
+  deriveLatestContextWindowSnapshot,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
+import { resolveThreadPromptCache } from "@t3tools/client-runtime/state/thread-status-usage";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import {
   runStopRequested,
@@ -466,6 +471,28 @@ export function useThreadComposerState(input: {
   const providerSubagentStatus = selectedThreadProjection
     ? deriveProviderSubagentStatus(selectedThreadProjection.projection)
     : null;
+
+  const activeProviderThread = selectedThreadProjection?.projection.providerThreads.find(
+    (thread) => thread.id === selectedThreadProjection.projection.thread.activeProviderThreadId,
+  );
+  const activeThreadLiveTokenUsage = latestProviderTurnTokenUsage(
+    selectedThreadProjection?.projection.providerTurns ?? [],
+    selectedThreadProjection?.projection,
+    activeProviderThread,
+  );
+  const contextWindow = deriveLatestContextWindowSnapshot(
+    selectedThreadVisibleTurnItems,
+    activeThreadLiveTokenUsage,
+    activeProviderThread,
+  );
+  const selectedProviderDriver =
+    serverConfig?.providers.find((provider) => provider.instanceId === modelSelection?.instanceId)
+      ?.driver ?? null;
+  const promptCache = resolveThreadPromptCache({
+    driver: selectedProviderDriver,
+    updatedAt: activeThreadLiveTokenUsage?.updatedAt ?? contextWindow?.updatedAt,
+    promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
+  });
 
   const activeThreadBusy = threadRuntimeIsActive(selectedThreadRuntime);
   const resumeCompactionTokens = (selection: ModelSelection | null, text: string, now: string) =>
@@ -1071,6 +1098,8 @@ export function useThreadComposerState(input: {
       selectedThreadProjection?.projection ?? null,
     ),
     providerSubagentStatus,
+    contextWindow,
+    promptCache,
     isCompacting,
     compactBeforeSend:
       compactTokens === null || selectedThreadKey === null

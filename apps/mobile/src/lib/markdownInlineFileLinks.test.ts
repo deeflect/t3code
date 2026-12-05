@@ -81,10 +81,19 @@ describe("inline code that names a file", () => {
     }
   });
 
-  it("keeps commands, identifiers and URLs as code", () => {
-    const markdown =
-      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`, open `https://example.com/a.ts`.";
-    expect(rewrite(markdown)).toBe(markdown);
+  it("keeps commands and identifiers as code while linking bare URLs", () => {
+    expect(rewrite("Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`.")).toBe(
+      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`.",
+    );
+    expect(rewrite("Open `https://example.com/a.ts`.")).toBe(
+      "Open [`https://example.com/a.ts`](<https://example.com/a.ts>).",
+    );
+    expect(
+      markdownForNativeRendering(
+        "Open `https://example.com/a.ts`.",
+        ENRICHED_INLINE_FILE_LINK_REGEX,
+      ),
+    ).toBe("Open [`https://example.com/a.ts`](<https://example.com/a.ts>).");
   });
 
   it("leaves fenced code blocks and code already inside a link alone", () => {

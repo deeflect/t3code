@@ -6,7 +6,18 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      [
+        "APP_VARIANT",
+        "T3CODE_IOS_APPLE_TEAM_ID",
+        "T3CODE_IOS_BUNDLE_ID",
+        "T3CODE_MOBILE_APP_NAME",
+        "T3CODE_MOBILE_SCHEME",
+      ]
+        .filter((key) => process.env[key] !== undefined)
+        .map((key) => [key, process.env[key]]),
+    ),
 }));
 
 afterEach(() => {
@@ -42,4 +53,22 @@ it.each([
     { scheme: "https", host, pathPrefix: "/threads/" },
   ]);
   expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+});
+
+it("supports local iOS signing overrides without changing official defaults", async () => {
+  vi.resetModules();
+  vi.stubEnv("APP_VARIANT", "production");
+  vi.stubEnv("T3CODE_IOS_APPLE_TEAM_ID", "TEAM123456");
+  vi.stubEnv("T3CODE_IOS_BUNDLE_ID", "com.example.t3code.fork");
+  vi.stubEnv("T3CODE_MOBILE_APP_NAME", "T3 Code Fork");
+  vi.stubEnv("T3CODE_MOBILE_SCHEME", "t3code-fork");
+  const config = (await import("./app.config.ts")).default;
+  expect(config.name).toBe("T3 Code Fork");
+  expect(config.scheme).toBe("t3code-fork");
+  expect(config.ios?.appleTeamId).toBe("TEAM123456");
+  expect(config.ios?.bundleIdentifier).toBe("com.example.t3code.fork");
+  expect(config.ios?.associatedDomains).toBeUndefined();
+  expect(config.ios?.entitlements?.["keychain-access-groups"]).toEqual([
+    "$(AppIdentifierPrefix)com.example.t3code.fork",
+  ]);
 });
