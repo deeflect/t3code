@@ -19,9 +19,25 @@ import * as DateTime from "effect/DateTime";
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
-const resumeCompactionThresholds = new Map([
+const resumeCompactionThresholds = new Map<
+  string,
+  {
+    readonly minTokens: number;
+    readonly fallbackMs: number;
+    readonly highContextTokens?: number;
+    readonly highContextFallbackMs?: number;
+  }
+>([
   ["claudeAgent", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 70 * 60_000 }],
-  ["antigravity", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 40 * 60_000 }],
+  [
+    "antigravity",
+    {
+      minTokens: COMPACTION_SUGGESTION_MIN_TOKENS,
+      fallbackMs: 30 * 60_000,
+      highContextTokens: 300_000,
+      highContextFallbackMs: 15 * 60_000,
+    },
+  ],
   ["codex", { minTokens: COMPACTION_SUGGESTION_MIN_TOKENS, fallbackMs: 20 * 60_000 }],
 ]);
 
@@ -280,10 +296,16 @@ export function shouldOfferResumeCompaction(input: {
 
   const updatedAt = Date.parse(input.updatedAt ?? "");
   const now = Date.parse(input.now);
+  const fallbackMs =
+    thresholds.highContextTokens !== undefined &&
+    thresholds.highContextFallbackMs !== undefined &&
+    (input.usedTokens ?? 0) >= thresholds.highContextTokens
+      ? thresholds.highContextFallbackMs
+      : thresholds.fallbackMs;
   return (
     Number.isFinite(updatedAt) &&
     Number.isFinite(now) &&
-    now - updatedAt >= (input.promptCacheTtlMs ?? thresholds.fallbackMs)
+    now - updatedAt >= (input.promptCacheTtlMs ?? fallbackMs)
   );
 }
 

@@ -37,7 +37,7 @@ const ESTIMATED_CACHE_BY_DRIVER: Readonly<
   Record<string, { readonly fadingAfterMs: number; readonly coldAfterMs: number }>
 > = {
   codex: { fadingAfterMs: 10 * 60_000, coldAfterMs: 90 * 60_000 },
-  antigravity: { fadingAfterMs: 5 * 60_000, coldAfterMs: 120 * 60_000 },
+  antigravity: { fadingAfterMs: 5 * 60_000, coldAfterMs: 60 * 60_000 },
   // shortcut: opencode.db has sparse >10m gaps (10-30m 92%, 30-60m 84%); refine once herdr-trace gathers more.
   opencode: { fadingAfterMs: 10 * 60_000, coldAfterMs: 60 * 60_000 },
   // shortcut: xAI publishes no fixed KV TTL and local ~/.grok has 0 multi-turn gaps; refine from herdr-trace turns.

@@ -179,6 +179,46 @@ describe("LocalHarnessBridge", () => {
           },
         ],
       });
+
+      // Identical windows within 5m are deduped; changed windows or >=5m heartbeats still write.
+      await appendLocalUsageLimitsTrace(
+        "antigravity",
+        "antigravity",
+        {
+          checkedAt: "2026-11-30T18:02:00.000Z",
+          windows: [
+            {
+              id: "gemini_5h",
+              kind: "session",
+              label: "Gemini 5h",
+              windowDurationMins: 300,
+              usedPercent: 35,
+              resetsAt: "2026-11-30T22:00:00.000Z",
+            },
+          ],
+        },
+        logPath,
+      );
+      await appendLocalUsageLimitsTrace(
+        "antigravity",
+        "antigravity",
+        {
+          checkedAt: "2026-11-30T18:02:30.000Z",
+          windows: [
+            {
+              id: "gemini_5h",
+              kind: "session",
+              label: "Gemini 5h",
+              windowDurationMins: 300,
+              usedPercent: 36,
+              resetsAt: "2026-11-30T22:00:00.000Z",
+            },
+          ],
+        },
+        logPath,
+      );
+      const afterDedupe = (await NodeFSP.readFile(logPath, "utf8")).trim().split("\n");
+      expect(afterDedupe).toHaveLength(3);
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
     }

@@ -205,10 +205,11 @@ describe("compactBeforeSendTokens", () => {
 
   it.each([
     { driver: "claudeAgent", source: claude, tokens: 200_000, minutes: 70 },
-    { driver: "antigravity", source: antigravity, tokens: 200_000, minutes: 40 },
+    { driver: "antigravity", source: antigravity, tokens: 200_000, minutes: 30 },
+    { driver: "antigravity", source: antigravity, tokens: 300_000, minutes: 15 },
     { driver: "codex", source: codex, tokens: 200_000, minutes: 20 },
   ])(
-    "uses the $driver token threshold and cache window on return",
+    "uses the $driver token threshold and cache window on return ($tokens tok / $minutes m)",
     ({ driver, source, tokens, minutes }) => {
       const input = {
         source,
@@ -227,7 +228,9 @@ describe("compactBeforeSendTokens", () => {
       const fallback = minutes * 60_000;
       expect(offer({ now: at(fallback - 1) })).toBeNull();
       expect(offer({ now: at(fallback) })).toBe(tokens);
-      expect(offer({ usedTokens: tokens - 1 })).toBeNull();
+      if (tokens === 200_000) {
+        expect(offer({ usedTokens: tokens - 1 })).toBeNull();
+      }
       expect(offer({ promptCacheTtlMs: 60_000, now: at(60_000) })).toBe(tokens);
       expect(offer({ promptCacheTtlMs: fallback + 1, now: at(fallback) })).toBeNull();
       expect(offer({ settings: { ...input.settings, idleCompaction: "beforeCacheExpires" } })).toBe(

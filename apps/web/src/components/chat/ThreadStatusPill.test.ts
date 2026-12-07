@@ -39,7 +39,7 @@ it("estimates for drivers with cache thresholds and skips unknown ones", () => {
     kind: "estimated",
     lastUsedAt,
     fadingAfterMs: 5 * 60_000,
-    coldAfterMs: 120 * 60_000,
+    coldAfterMs: 60 * 60_000,
   });
   expect(
     resolveThreadPromptCache({ driver: "grok", updatedAt, promptCacheTtlMs: undefined }),

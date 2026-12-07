@@ -160,6 +160,9 @@ export function appendLocalToolTrace(
   );
 }
 
+const USAGE_LIMITS_HEARTBEAT_MS = 5 * 60_000;
+const lastUsageLimitsByKey = new Map<string, { readonly key: string; readonly atMs: number }>();
+
 /** Local-only provider usage limits snapshot for herdr-trace across every driver; never sent to analytics. */
 export function appendLocalUsageLimitsTrace(
   driver: string,
@@ -177,6 +180,24 @@ export function appendLocalUsageLimitsTrace(
       resetsAt: window.resetsAt ?? null,
     }));
   if (windows.length === 0) return Promise.resolve();
+  // Codex emits identical rate-limit windows on every turn with a fresh checkedAt; dedupe unchanged bursts.
+  const target = filePath === undefined ? (defaultTelemetryLogPath() ?? "") : (filePath ?? "");
+  const dedupeKey = `${target}\0${driver}\0${instanceId}`;
+  const fingerprint = JSON.stringify(windows);
+  const parsedCheckedAt = Date.parse(usageLimits.checkedAt);
+  const nowMs = Number.isFinite(parsedCheckedAt)
+    ? parsedCheckedAt
+    : DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const previous = lastUsageLimitsByKey.get(dedupeKey);
+  if (
+    previous !== undefined &&
+    previous.key === fingerprint &&
+    nowMs - previous.atMs >= 0 &&
+    nowMs - previous.atMs < USAGE_LIMITS_HEARTBEAT_MS
+  ) {
+    return Promise.resolve();
+  }
+  lastUsageLimitsByKey.set(dedupeKey, { key: fingerprint, atMs: nowMs });
   return appendLocalTelemetryEvent(
     "provider.usage_limits.trace",
     {

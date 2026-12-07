@@ -56,7 +56,7 @@ describe("resolveThreadPromptCache", () => {
       kind: "estimated",
       lastUsedAt: Date.parse(updatedAt),
       fadingAfterMs: 5 * 60_000,
-      coldAfterMs: 120 * 60_000,
+      coldAfterMs: 60 * 60_000,
     });
     expect(
       resolveThreadPromptCache({
