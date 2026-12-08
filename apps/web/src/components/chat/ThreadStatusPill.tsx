@@ -7,6 +7,7 @@ import { FlameIcon, SnowflakeIcon } from "lucide-react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -218,6 +219,7 @@ export function ThreadStatusPill({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const formattingLocale = useFormattingLocale();
   const now = Date.parse(`${useNowMinute()}:00Z`);
   const { limits, tightest } = resolveThreadStatusLimits(usage, now);
   const context = usage.contextWindow;
@@ -279,8 +281,8 @@ export function ThreadStatusPill({
                 </span>
                 <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">
                   {context.maxTokens != null && context.maxTokens > 0
-                    ? `${formatContextWindowTokens(context.usedTokens)} / ${formatContextWindowTokens(context.maxTokens)}`
-                    : formatContextWindowTokens(context.usedTokens)}
+                    ? `${formatContextWindowTokens(context.usedTokens, formattingLocale)} / ${formatContextWindowTokens(context.maxTokens, formattingLocale)}`
+                    : formatContextWindowTokens(context.usedTokens, formattingLocale)}
                 </span>
               </div>
               {context.usedPercentage != null ? (

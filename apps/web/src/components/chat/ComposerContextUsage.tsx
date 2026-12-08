@@ -1,5 +1,6 @@
 import { useGT } from "gt-react";
 
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -62,11 +63,12 @@ export function ComposerContextUsage(props: {
   readonly onCompact: (() => void) | null;
 }) {
   const gt = useGT();
+  const formattingLocale = useFormattingLocale();
   const used =
     props.usedPercentage === null
       ? null
       : Math.round(Math.max(0, Math.min(100, props.usedPercentage)));
-  const usedTokens = formatContextWindowTokens(props.usedTokens);
+  const usedTokens = formatContextWindowTokens(props.usedTokens, formattingLocale);
   const tone: UsageTone =
     used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null;
   return (
@@ -101,7 +103,7 @@ export function ComposerContextUsage(props: {
             </span>
             <span className="ms-auto tabular-nums text-muted-foreground">
               {props.maxTokens !== null && props.maxTokens > 0
-                ? `${usedTokens} / ${formatContextWindowTokens(props.maxTokens)}`
+                ? `${usedTokens} / ${formatContextWindowTokens(props.maxTokens, formattingLocale)}`
                 : usedTokens}
             </span>
           </div>

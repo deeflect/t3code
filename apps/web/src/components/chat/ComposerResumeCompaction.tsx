@@ -9,8 +9,9 @@ export function resumeCompactionBannerItem(
   usedTokens: number,
   onKeepFullHistory: () => void,
   resolve: MessageResolver = m,
+  locale?: string,
 ): ComposerBannerStackItem {
-  const tokens = formatContextWindowTokens(usedTokens);
+  const tokens = formatContextWindowTokens(usedTokens, locale);
   return {
     id: "resume-compaction",
     variant: "info",
