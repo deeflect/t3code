@@ -1646,8 +1646,18 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   commandInput: Record<string, unknown>,
   /** The prompt launches one agy 1.5 subagent instead; its records live below this profile. */
   detachedChildProfile?: string,
-  /** agy 1.5.11 answers a steered prompt once the next one arrives, which runs to `releaseSteer`. */
-  steering?: { readonly agentVersion: string; readonly holdsFirstPrompt: boolean },
+  /**
+   * agy 1.5.11 answers a steered prompt once the next one arrives, which runs to `releaseSteer`.
+   * With `steerResponse`, prompt 2 answers with it and leaves prompt 1 open until `cancel`.
+   */
+  steering?: {
+    readonly agentVersion: string;
+    readonly holdsFirstPrompt: boolean;
+    readonly steerResponse?: Deferred.Deferred<
+      EffectAcpSchema.PromptResponse,
+      EffectAcpErrors.AcpError
+    >;
+  },
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
@@ -1737,8 +1747,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         Effect.provideService(SecureRandom.SecureRandom, crypto),
         Effect.map((runtime): RuntimeService => ({
           ...runtime,
-          cancel: Effect.sync(() => {
+          cancel: Effect.gen(function* () {
             cancels += 1;
+            if (steering?.holdsFirstPrompt === true) {
+              yield* Deferred.succeed(steered, undefined);
+            }
           }),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
@@ -1757,6 +1770,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
               }
               if (promptOptions?.dispatched !== undefined) {
                 yield* Deferred.succeed(promptOptions.dispatched, undefined);
+              }
+              if (prompts.length === 2 && steering?.steerResponse !== undefined) {
+                return yield* Deferred.await(steering.steerResponse);
               }
               if (prompts.length > 1) {
                 yield* Deferred.succeed(steered, undefined);
@@ -2574,6 +2590,167 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         "a silent steer prompt must still hit the inactivity timeout",
       );
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("declines a mid-turn steer while a question is waiting", () =>
+    Effect.gen(function* () {
+      const opened = yield* openSessionWithRunningCommand(
+        {},
+        undefined,
+        { agentVersion: "1.5.11", holdsFirstPrompt: true },
+        {
+          initialToolCalls: [],
+          skipInitialReply: true,
+          skipInitialUsage: true,
+          runtimeMode: "approval-required",
+        },
+      );
+      const { session, providerThread, startTurn, until, requestPermission, send } = opened;
+      yield* startTurn(1, false);
+      yield* send({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Need to ask which port to use." },
+      });
+      const started = yield* until((event) => event.type === "provider_turn.updated");
+      const providerTurnId = started.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+
+      const question = yield* requestPermission(
+        {
+          sessionId: "mock-session-1",
+          toolCall: { toolCallId: "interaction_1", kind: "other", title: "Which port?" },
+          options: [
+            { optionId: "3000", name: "3000", kind: "allow_once" },
+            { optionId: "8080", name: "8080", kind: "allow_once" },
+          ],
+        },
+        { requestId: "question-1", method: "session/request_permission" },
+      ).pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* until(
+        (event) =>
+          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+      );
+
+      const declined = yield* session
+        .steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          message: {
+            messageId: MessageId.make("message-antigravity-steer-question"),
+            text: "Delegated task finished",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+      assert.lengthOf(opened.prompts, 1, "declined steer must not send a second session/prompt");
+      assert.equal(opened.cancels(), 0, "declined steer must not cancel the active turn");
+      assert.isUndefined(question.pollUnsafe(), "the question must stay open for its answer");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "cancels an orphaned open prompt when a racing steer fails so the next turn succeeds",
+    () =>
+      Effect.gen(function* () {
+        const steerResponse = yield* Deferred.make<
+          EffectAcpSchema.PromptResponse,
+          EffectAcpErrors.AcpError
+        >();
+        const opened = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true, steerResponse },
+          {
+            initialToolCalls: [],
+            skipInitialReply: true,
+            skipInitialUsage: true,
+            runtimeMode: "approval-required",
+          },
+        );
+        const { session, providerThread, startTurn, until, requestPermission, send, usage } =
+          opened;
+        yield* startTurn(1, false);
+        const started = yield* until((event) => event.type === "provider_turn.updated");
+        const providerTurnId = started.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+
+        yield* session.steerTurn({
+          threadId: ThreadId.make("thread-antigravity-wake"),
+          runId: RunId.make("run-antigravity-wake-1"),
+          providerThread,
+          providerTurnId,
+          message: {
+            messageId: MessageId.make("message-antigravity-racing-steer"),
+            text: "Delegated task finished",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        assert.lengthOf(opened.prompts, 2);
+
+        const question = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: { toolCallId: "interaction_1", kind: "other", title: "Which port?" },
+            options: [
+              { optionId: "3000", name: "3000", kind: "allow_once" },
+              { optionId: "8080", name: "8080", kind: "allow_once" },
+            ],
+          },
+          { requestId: "question-1", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* until(
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+        );
+
+        yield* Deferred.fail(
+          steerResponse,
+          new EffectAcpErrors.AcpRequestError({
+            code: -32603,
+            errorMessage:
+              "Can't add this prompt to session mock-session-1: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again",
+          }),
+        );
+        const failed = yield* until((event) => event.type === "turn.terminal");
+        const terminal = failed.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "failed");
+        assert.isTrue(
+          failed.some(
+            (event) =>
+              event.type === "runtime_request.updated" &&
+              event.runtimeRequest.status === "cancelled",
+          ),
+        );
+        assert.deepEqual(yield* Fiber.join(question), { outcome: { outcome: "cancelled" } });
+        assert.equal(
+          opened.cancels(),
+          1,
+          "a rejected steer with an earlier prompt still open must send session/cancel",
+        );
+
+        yield* startTurn(2, false);
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Recovered cleanly." },
+        });
+        yield* send(usage);
+        yield* opened.releaseSteer;
+        const recovered = yield* until((event) => event.type === "turn.terminal");
+        const recoveredTerminal = recovered.at(-1);
+        assert.equal(
+          recoveredTerminal?.type === "turn.terminal" && recoveredTerminal.status,
+          "completed",
+        );
+      }).pipe(Effect.provide(layerSession)),
   );
 
   describe("deferred mid-turn prompt steers", () => {
