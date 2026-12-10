@@ -165,4 +165,22 @@ describe("ResourceTelemetry", () => {
       }).pipe(Effect.provide(layerTelemetry));
     }),
   );
+
+  it("derives macOS memory guard budgets from host RAM", () => {
+    const GiB = 1024 ** 3;
+    const MiB = 1024 ** 2;
+    expect(NativeTelemetryClient.macMemoryGuardConfig(24 * GiB)).toEqual({
+      maxDescendantBytes: 20 * GiB,
+      criticalDescendantBytes: 12 * GiB,
+      minVictimBytes: 512 * MiB,
+      checkIntervalMs: 500,
+    });
+    expect(NativeTelemetryClient.macMemoryGuardConfig(8 * GiB)).toEqual({
+      maxDescendantBytes: 6 * GiB,
+      criticalDescendantBytes: 4 * GiB,
+      minVictimBytes: 512 * MiB,
+      checkIntervalMs: 500,
+    });
+    expect(NativeTelemetryClient.macMemoryGuardConfig(0)).toBeUndefined();
+  });
 });

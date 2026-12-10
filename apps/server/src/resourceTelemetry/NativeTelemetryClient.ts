@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off -- RAM size comes from the host.
+import * as NodeOS from "node:os";
 import type {
   HostPowerSnapshot,
   ResourceMonitorCapabilities,
@@ -5,6 +7,7 @@ import type {
   ResourceMonitorEvent,
   ResourceMonitorExternalProcess,
   ResourceMonitorHelloEvent,
+  ResourceMonitorMemoryGuardConfig,
   ResourceMonitorProcessTableEntry,
   ResourceMonitorSnapshotEvent,
   ResourceTelemetrySourceStatus,
@@ -53,6 +56,38 @@ const INITIAL_RESTART_DELAY = Duration.millis(500);
 const MAX_RESTART_DELAY = Duration.seconds(10);
 const FAILURE_WINDOW_MS = 60_000;
 const MAX_FAILURES_PER_WINDOW = 5;
+const MiB = 1024 ** 2;
+const GiB = 1024 ** 3;
+const MAC_MEMORY_GUARD_CHECK_INTERVAL_MS = 500;
+
+/**
+ * Mirrors Linux's `agentScope` MemoryMax on macOS, where there are no cgroups and runaway
+ * agent subtrees can exhaust swap and trigger a kernel panic.
+ */
+export function macMemoryGuardConfig(
+  totalMemoryBytes: number,
+): ResourceMonitorMemoryGuardConfig | undefined {
+  if (!Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return undefined;
+  const maxDescendantBytes = Math.max(
+    Math.floor(totalMemoryBytes - 4 * GiB),
+    Math.floor(totalMemoryBytes * 0.75),
+  );
+  if (maxDescendantBytes <= 0) return undefined;
+  const criticalDescendantBytes = Math.min(
+    maxDescendantBytes,
+    Math.max(512 * MiB, Math.floor(totalMemoryBytes * 0.5)),
+  );
+  const minVictimBytes = Math.min(
+    512 * MiB,
+    Math.max(64 * MiB, Math.floor(criticalDescendantBytes / 8)),
+  );
+  return {
+    maxDescendantBytes,
+    criticalDescendantBytes,
+    minVictimBytes,
+    checkIntervalMs: MAC_MEMORY_GUARD_CHECK_INTERVAL_MS,
+  };
+}
 
 export class NativeTelemetrySpawnFailed extends Schema.TaggedError<NativeTelemetrySpawnFailed>()(
   "NativeTelemetrySpawnFailed",
@@ -595,6 +630,16 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
             yield* Deferred.succeed(completed.value.deferred, completed.value.snapshots);
           }
         });
+      case "memoryGuardKill":
+        return Effect.logWarning("Memory guard terminated runaway descendant process", {
+          pid: event.pid,
+          ppid: event.ppid,
+          name: event.name,
+          footprintBytes: event.footprintBytes,
+          totalDescendantBytes: event.totalDescendantBytes,
+          limitBytes: event.limitBytes,
+          pressureLevel: event.pressureLevel,
+        });
       case "error":
         return Ref.update(state, (current) => ({
           ...current,
@@ -697,6 +742,8 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
           }),
         ),
       );
+      const memoryGuard =
+        hello.platform === "macos" ? macMemoryGuardConfig(NodeOS.totalmem()) : undefined;
       yield* synchronizeCollectionControlOnStart(
         controlMutex,
         collectionControl,
@@ -709,6 +756,7 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
               rootPid: process.pid,
               sampleIntervalMs: control.sampleIntervalMs,
               externalProcesses: [...(yield* Ref.get(externalProcesses))],
+              ...(memoryGuard === undefined ? {} : { memoryGuard }),
             });
             if (control.liveSubscriberCount > 0) {
               yield* writeCommand(handle, {

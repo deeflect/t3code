@@ -198,12 +198,21 @@ export const ResourceMonitorProcessSample = Schema.Struct({
 });
 export type ResourceMonitorProcessSample = typeof ResourceMonitorProcessSample.Type;
 
+export const ResourceMonitorMemoryGuardConfig = Schema.Struct({
+  maxDescendantBytes: PositiveInt,
+  criticalDescendantBytes: PositiveInt,
+  minVictimBytes: PositiveInt,
+  checkIntervalMs: PositiveInt,
+});
+export type ResourceMonitorMemoryGuardConfig = typeof ResourceMonitorMemoryGuardConfig.Type;
+
 export const ResourceMonitorConfigureCommand = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("configure"),
   rootPid: PositiveInt,
   sampleIntervalMs: NonNegativeInt,
   externalProcesses: Schema.Array(ResourceMonitorExternalProcess),
+  memoryGuard: Schema.optionalKey(ResourceMonitorMemoryGuardConfig),
 });
 export type ResourceMonitorConfigureCommand = typeof ResourceMonitorConfigureCommand.Type;
 
@@ -340,6 +349,19 @@ export const ResourceMonitorMemoryPressureEvent = Schema.Struct({
 });
 export type ResourceMonitorMemoryPressureEvent = typeof ResourceMonitorMemoryPressureEvent.Type;
 
+export const ResourceMonitorMemoryGuardKillEvent = Schema.Struct({
+  version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
+  type: Schema.Literal("memoryGuardKill"),
+  pid: PositiveInt,
+  ppid: NonNegativeInt,
+  name: Schema.String,
+  footprintBytes: NonNegativeInt,
+  totalDescendantBytes: NonNegativeInt,
+  limitBytes: NonNegativeInt,
+  pressureLevel: PositiveInt,
+});
+export type ResourceMonitorMemoryGuardKillEvent = typeof ResourceMonitorMemoryGuardKillEvent.Type;
+
 export const ResourceMonitorErrorEvent = Schema.Struct({
   version: Schema.Literal(RESOURCE_MONITOR_PROTOCOL_VERSION),
   type: Schema.Literal("error"),
@@ -355,6 +377,7 @@ export const ResourceMonitorEvent = Schema.Union([
   ResourceMonitorProcessTableEvent,
   ResourceMonitorHistoryChunkEvent,
   ResourceMonitorMemoryPressureEvent,
+  ResourceMonitorMemoryGuardKillEvent,
   ResourceMonitorErrorEvent,
 ]);
 export type ResourceMonitorEvent = typeof ResourceMonitorEvent.Type;
