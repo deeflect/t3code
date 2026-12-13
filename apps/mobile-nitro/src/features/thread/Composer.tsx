@@ -736,7 +736,6 @@ export function Composer(props: {
   // Keep the bars over an empty draft until the transcript lands so the placeholder never flashes.
   const coversDraft = !dictation.draftHadText && (recording || transcribing);
   const inlineLevel = dictation.draftHadText && (recording || phase === "transcribing");
-  const dictationBusy = phase === "preparing" || transcribing;
   const keptAttachments = queuedEdit?.existingAttachments ?? [];
   const attachmentBlock = attachmentSendBlockReason(
     environmentId,
@@ -1224,17 +1223,6 @@ export function Composer(props: {
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
       <ModelChip threadRef={props.threadRef} compact={!expanded} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
-      {/* apps/mobile hides dictation where no transcriber is available. */}
-      {dictation.isAvailable || dictating ? (
-        <RoundButton
-          icon={phase === "recording" ? "stop.fill" : "mic"}
-          onPress={phase === "recording" ? dictation.stop : dictation.start}
-          filled={false}
-          large={usesLargeControls}
-          enabled={!dictation.sendQueued && !handingOff}
-          busy={dictationBusy}
-        />
-      ) : null}
       {dictating ? (
         <SendButton
           presentation={presentation}

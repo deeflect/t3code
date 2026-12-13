@@ -114,7 +114,6 @@ import { useComposerCommandMenu } from "./use-composer-command-menu";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
-  ComposerDictationButton,
   ComposerDictationError,
   ComposerDictationLevelPill,
   VoiceWaveform,
@@ -1184,16 +1183,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {contextUsageControl}
                   {modelControl}
                 </Animated.View>
-                <ComposerDictationButton
-                  size={usesLargeControls ? "large" : "regular"}
-                  state={voiceInput.state}
-                  statusLabel={voicePresentation.statusLabel}
-                  isAvailable={voiceInput.isAvailable}
-                  disabled={isSubmissionLocked}
-                  onStart={voiceInput.start}
-                  onStop={voiceInput.stop}
-                  onCancel={voiceInput.cancel}
-                />
                 {showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
