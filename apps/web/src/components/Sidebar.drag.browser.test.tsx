@@ -20,7 +20,7 @@ import {
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
 
-// The socket is the only fake layer.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork browser drag test stubs connection driver with fakeEnvironment.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
     importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
@@ -29,11 +29,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   ]);
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
-
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
 
 function pointer(type: string, x: number, y: number) {
   return new PointerEvent(type, {

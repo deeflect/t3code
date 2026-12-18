@@ -4,6 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { UsageHarnessTraceSection } from "./UsageHarnessTraceSection";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork browser test provides static harness trace atoms.
 vi.mock("../../state/server", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
   return {

@@ -9,6 +9,13 @@
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 
+// Includes compressed memory and excludes clean shared pages, unlike resident size.
+uint64_t t3_physical_footprint(int pid) {
+    struct rusage_info_v2 usage;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&usage) != 0) return 0;
+    return usage.ri_phys_footprint;
+}
+
 typedef void (*identity_visitor)(void *, int, int, int, int64_t, const char *);
 typedef void (*memory_pressure_callback)(void *, uint32_t);
 

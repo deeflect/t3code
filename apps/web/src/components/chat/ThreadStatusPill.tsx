@@ -1,4 +1,4 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ServerProvider, ServerProviderUsageWindow } from "@t3tools/contracts";
 import { isOverflowUsageWindow, remainingPercent } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
@@ -151,8 +151,12 @@ function lowestRemaining(rows: readonly ThreadStatusLimitRow[]): ThreadStatusLim
   );
 }
 
+export type ThreadStatusPillUsageInput = ThreadDetailsUsageInput & {
+  readonly providers: readonly ServerProvider[];
+};
+
 export function resolveThreadStatusLimits(
-  usage: Omit<ThreadDetailsUsageInput, "contextWindow">,
+  usage: Omit<ThreadStatusPillUsageInput, "contextWindow">,
   now: number,
 ): {
   readonly limits: readonly ThreadStatusLimitRow[];
@@ -214,7 +218,7 @@ export function ThreadStatusPill({
   usage,
   cache,
 }: {
-  readonly usage: ThreadDetailsUsageInput;
+  readonly usage: ThreadStatusPillUsageInput;
   readonly cache: ThreadPromptCache | null;
 }) {
   const gt = useGT();

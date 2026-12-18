@@ -38,11 +38,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 const COMPACTABLE_CODEX = { ...CODEX_PROVIDER, slashCommands: [{ name: "compact" }] };
 const bannerTitle = "Prompt cache expired: next message compacts 250k tokens first";
 

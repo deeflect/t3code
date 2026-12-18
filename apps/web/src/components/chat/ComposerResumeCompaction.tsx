@@ -1,14 +1,14 @@
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 export function resumeCompactionBannerItem(
   usedTokens: number,
   onKeepFullHistory: () => void,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   locale?: string,
 ): ComposerBannerStackItem {
   const tokens = formatContextWindowTokens(usedTokens, locale);
