@@ -78,7 +78,7 @@ function usageWindowAppliesToModel(
       const isGemini = bare.includes("gemini");
       const isThirdParty = /^(claude|gpt|o[134])(?=$|[-_.])/.test(bare);
       if (window.id.startsWith("gemini-")) return !isThirdParty;
-      if (window.id.startsWith("3p-") || window.id.startsWith("claude-gpt-")) return !isGemini;
+      if (window.id.startsWith("3p-")) return !isGemini;
       return true;
     }
     case "claudeAgent":
@@ -192,26 +192,40 @@ export function exhaustedUsageWindow(
         return limits[0];
     }
   }
-  if (!provider) return exhausted[0];
-  if (provider.driver === "cursor") {
-    const api = exhausted.find((window) => window.id === "apiPercentUsed");
-    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-    const total =
-      !windows.some(({ id }) => id === "apiPercentUsed") ||
-      !windows.some(({ id }) => id === "autoPercentUsed")
-        ? exhausted.find((window) => window.id === "totalPercentUsed")
-        : undefined;
-    return total ?? (/^(auto|default|grok|composer)/i.test(bareModelId(model)) ? auto && api : api);
+  switch (provider?.driver) {
+    case "claudeAgent":
+      return exhausted.find((window) => windowLimitsModel(window, model));
+    case "cursor": {
+      const api = exhausted.find((window) => window.id === "apiPercentUsed");
+      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+      const total =
+        !windows.some(({ id }) => id === "apiPercentUsed") ||
+        !windows.some(({ id }) => id === "autoPercentUsed")
+          ? exhausted.find((window) => window.id === "totalPercentUsed")
+          : undefined;
+      return total ?? (/^(auto|default|grok|composer)/.test(model) ? auto && api : api);
+    }
+    case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      // A saved default is an alias of the model the instance advertises as its default.
+      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
+      return exhausted.find((window) => {
+        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+        return (
+          pool === undefined ||
+          family === undefined ||
+          (pool === "gemini") === (family === "gemini")
+        );
+      });
+    }
+    case "opencode":
+      return exhausted.find(
+        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
+      );
+    default:
+      return exhausted[0];
   }
-  const resolvedModel =
-    provider.driver === "antigravity"
-      ? (provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model)
-      : model;
-  return exhausted.find(
-    (window) =>
-      usageWindowAppliesToModel(provider.driver, window, resolvedModel) &&
-      !isOverflowUsageWindow(provider.driver, window, windows),
-  );
 }
 
 export function resolveNewThreadModelSelection(input: {

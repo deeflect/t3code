@@ -27,7 +27,6 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 
 import {
-  antigravityKeychainUsageEnvironment,
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
 } from "./antigravityAuthSupport.ts";
@@ -152,7 +151,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const platform = yield* HostProcess.Platform;
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
   const profile = path.join(input.profileDirectory, "antigravity-acp");
-  const authStatePath = path.join(profile, "cache", "acp-auth-state.json");
   const legacy = "antigravity-oauth-token";
   const unified = `${legacy}-unified`;
   const marker = `${unified}-session`;
@@ -197,11 +195,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     yield* removeOldCopy;
     const token = yield* activeToken;
-    const hasTokenFile =
-      token !== undefined && (token !== unified || (yield* fs.exists(path.join(profile, token))));
-    const hasKeychainAuth =
-      !hasTokenFile && input.authMethod === "oauth-personal" && (yield* fs.exists(authStatePath));
-    if (!hasTokenFile && !hasKeychainAuth) {
+    // Sessions force profile-local file token storage, so a missing profile token must not fall
+    // through to the host Keychain or a terminal login.
+    if (!token || (token === unified && !(yield* fs.exists(path.join(profile, token))))) {
       lastRead = undefined;
       return makeUnavailableUsageLimits({
         checkedAt,
@@ -222,22 +218,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
     const logFile = path.join(usageHome, "usage.log");
-    let env: NodeJS.ProcessEnv;
-    let stored: { readonly email: string | undefined; readonly fingerprint: string } | undefined;
-    if (hasTokenFile && token !== undefined) {
-      const dir = path.join(usageHome, ".gemini", "antigravity-cli");
-      yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
-      const copy = path.join(dir, token);
-      yield* fs.copyFile(path.join(profile, token), copy);
-      yield* fs.chmod(copy, 0o600);
-      if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
-      stored = yield* tokenIdentity(copy);
-      env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
-    } else {
-      // No token file means the CLI keeps the sign-in itself (e.g. macOS Keychain), so run
-      // against the real home without forcing file storage.
-      env = antigravityKeychainUsageEnvironment(input.environment, caBundlePath);
-    }
+    const dir = path.join(usageHome, ".gemini", "antigravity-cli");
+    yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+    const copy = path.join(dir, token);
+    yield* fs.copyFile(path.join(profile, token), copy);
+    yield* fs.chmod(copy, 0o600);
+    if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
+    const stored = yield* tokenIdentity(copy);
+    const env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
     const child = yield* spawner.spawn(
@@ -261,10 +249,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     // The CLI used a private copy. A session may have replaced the original while it ran,
     // even when neither credential carries an email.
     if (
-      token !== undefined &&
-      stored !== undefined &&
-      ((yield* activeToken) !== token ||
-        (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored.fingerprint)
+      (yield* activeToken) !== token ||
+      (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored.fingerprint
     ) {
       lastRead = undefined;
       return yield* Effect.fail("credentialChanged" as const);
@@ -280,10 +266,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       const email =
         log?.text.match(
           /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^,\s@]+), authMethod=/u,
-        )?.[1] ?? stored?.email;
-      if (token !== undefined && stored !== undefined) {
-        lastRead = { token, fingerprint: stored.fingerprint, email };
-      }
+        )?.[1] ?? stored.email;
+      lastRead = { token, fingerprint: stored.fingerprint, email };
       return { ...limits, cliEmail: email };
     }
     if (/please sign in/i.test(stderr.text)) {

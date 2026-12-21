@@ -846,8 +846,6 @@ export interface AcpAdapterFlavor {
    * open. A turn that ends on the deferred finalize waits for it instead of the short debounce.
    */
   readonly replyEndsWithUsageUpdate?: boolean;
-  /** ACP carries no per-step stop_reason; flavors whose text chunks are user replies mark them final_answer. */
-  readonly assistantTextIsFinalAnswer?: boolean;
   /**
    * True when the agent has a queued wake or in-flight reply that has not streamed yet (for
    * example, a second background task finished while the first wake's reply was running).
@@ -2175,8 +2173,6 @@ interface ActiveAcpTurn {
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
   promptSequence: number;
-  /** Counts the turn's prompts the agent has not answered yet, superseded ones included. */
-  openPrompts: number;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
@@ -4538,9 +4534,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (kind !== "reasoning") {
             const messageId = providerMessageId(segment.nativeItemId);
             const messageNodeId = kind === "user" ? context.input.rootNodeId : nodeId;
-            const isFinalAnswer =
-              segment.finalAnswer === true ||
-              (completed && flavor.assistantTextIsFinalAnswer === true);
             const message: OrchestrationV2ConversationMessage = {
               createdBy: kind === "user" ? "user" : "agent",
               creationSource: "provider",
@@ -4604,7 +4597,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       completedAt: completed ? now : null,
                       updatedAt: now,
                       type: "assistant_message",
-                      ...(isFinalAnswer ? { phase: "final_answer" as const } : {}),
+                      ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
                       messageId,
                       text,
                       streaming: !completed,
@@ -12700,7 +12693,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           };
           return Effect.acquireUseRelease(
             Effect.sync(() => {
-              context.openPrompts += 1;
               const pending = {};
               pendingWirePrompts.set(pending, context);
               return pending;
@@ -12708,7 +12700,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             () => prompt(superseded),
             (pending) =>
               Effect.sync(() => {
-                context.openPrompts -= 1;
                 pendingWirePrompts.delete(pending);
               }),
           ).pipe(
@@ -12972,18 +12963,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       yield* terminalizeOpenSubagents(context, "failed");
                       yield* clearTerminatedBackgroundWork();
                     }
-                    // Nobody can answer a failed turn's requests; a rejected steer also leaves
-                    // the earlier prompt open on the agent unless we cancel it.
-                    const promptStillOpen = context.openPrompts > 0;
-                    yield* cancelPendingRuntimeRequests({ stopMcpCalls: promptStillOpen }).pipe(
-                      Effect.ignore,
-                    );
-                    if (promptStillOpen) {
-                      yield* runtime.cancel.pipe(
-                        Effect.catchCause(() => requireRuntimeRestart),
-                        Effect.forkIn(sessionScope, { startImmediately: true }),
-                      );
-                    }
                   }
                   yield* finalizeTurn(
                     context,
@@ -13246,7 +13225,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               promptDispatched,
               foregroundIdle: yield* Deferred.make<void>(),
               promptSequence: 0,
-              openPrompts: 0,
               outcomeResumed: false,
               promptSentAt: null,
               promptStarted,

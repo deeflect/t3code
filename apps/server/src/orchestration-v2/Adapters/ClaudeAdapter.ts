@@ -5865,8 +5865,6 @@ interface ActiveClaudeTurnContext {
       readonly text: string;
       readonly startedAt: DateTime.Utc;
     } | null;
-    // The latest root message stopped with end_turn; output after it means a Stop hook or wake resumed the turn.
-    endedTurn: boolean;
     // The CLI repeats a notice that ends a prompt as the turn's result text.
     noticeTexts: Set<string>;
     // Stopped messages; text from a later message before any result withdraws their
@@ -12952,7 +12950,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const now = yield* DateTime.now;
             // Claude ended its native turn on this reply; the run continues only for the hook.
             const answer = context.assistant.lastReply;
-            context.assistant.endedTurn = false;
             if (answer !== null) {
               yield* publishAssistantArtifacts({
                 context,
@@ -13006,19 +13003,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const event = message.event;
             const reasoning = context.reasoning;
             if (event.type === "message_start") {
-              // Claude ended its turn on that reply and was resumed; keep it shown as an answer.
-              const answer = context.assistant.endedTurn ? context.assistant.lastReply : null;
-              context.assistant.endedTurn = false;
-              if (answer !== null) {
-                yield* publishAssistantArtifacts({
-                  context,
-                  ...answer,
-                  createdAt: answer.startedAt,
-                  status: "completed",
-                  completedAt: yield* DateTime.now,
-                  finalAnswer: true,
-                });
-              }
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -13041,7 +13025,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 context.assistant.abandonedMessageIds.add(reasoning.messageId);
               }
             } else if (event.type === "message_delta") {
-              context.assistant.endedTurn = event.delta.stop_reason === "end_turn";
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
@@ -16401,7 +16384,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 snapshotBlockIndex: new Map(),
                 streamItems: new Map(),
                 lastReply: null,
-                endedTurn: false,
                 noticeTexts: new Set(),
                 abandonedMessageIds: new Set(),
               },

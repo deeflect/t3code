@@ -64,22 +64,13 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
-  readonly keychainAuthOnly?: boolean;
   readonly unified?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
   const profileDirectory = path.join(root, "profile");
-  if (input.keychainAuthOnly) {
-    yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp", "cache"), {
-      recursive: true,
-    });
-    yield* fs.writeFileString(
-      path.join(profileDirectory, "antigravity-acp", "cache", "acp-auth-state.json"),
-      JSON.stringify({ methodId: "oauth-personal" }),
-    );
-  } else if (input.signedIn !== false) {
+  if (input.signedIn !== false) {
     yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), { recursive: true });
     yield* fs.writeFileString(
       path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
@@ -358,51 +349,45 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect(
-      "reads limits via OS keyring when acp-auth-state.json exists without a token file and skips disabled buckets",
-      () =>
-        Effect.gen(function* () {
-          if (yield* HostProcess.isWindows) return;
-          const payload = {
-            status: "SUCCESS",
-            command: {
-              name: "usage",
-              data: {
-                groups: [
-                  {
-                    name: "Claude and GPT models",
-                    buckets: [
-                      {
-                        id: "3p-weekly",
-                        window: "weekly",
-                        remaining_fraction: 0,
-                        reset_time: "2026-12-08T21:26:17Z",
-                      },
-                      {
-                        id: "3p-5h",
-                        window: "5h",
-                        disabled: true,
-                        remaining_fraction: 1,
-                      },
-                    ],
-                  },
-                ],
-              },
+    it.effect("skips disabled buckets in usage output", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const payload = {
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  name: "Claude and GPT models",
+                  buckets: [
+                    {
+                      id: "3p-weekly",
+                      window: "weekly",
+                      remaining_fraction: 0,
+                      reset_time: "2026-12-08T21:26:17Z",
+                    },
+                    {
+                      id: "3p-5h",
+                      window: "5h",
+                      disabled: true,
+                      remaining_fraction: 1,
+                    },
+                  ],
+                },
+              ],
             },
-          };
-          const { probe } = yield* probeWith({
-            keychainAuthOnly: true,
-            script: [
-              '[ -n "$AGY_ACP_FORCE_FILE_STORAGE" ] && exit 12',
-              `printf '%s\\n' ${shellQuote(JSON.stringify(payload))}`,
-            ].join("\n"),
-          });
-          const limits = yield* probe;
-          expect(limits.unavailable).toBeUndefined();
-          expect(limits.windows.map((w) => ({ id: w.id, usedPercent: w.usedPercent }))).toEqual([
-            { id: "3p-weekly", usedPercent: 100 },
-          ]);
-        }).pipe(Effect.scoped),
+          },
+        };
+        const { probe } = yield* probeWith({
+          script: `printf '%s\\n' ${shellQuote(JSON.stringify(payload))}`,
+        });
+        const limits = yield* probe;
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows.map((w) => ({ id: w.id, usedPercent: w.usedPercent }))).toEqual([
+          { id: "3p-weekly", usedPercent: 100 },
+        ]);
+      }).pipe(Effect.scoped),
     );
 
     it.effect.each([

@@ -318,26 +318,6 @@ export function antigravityUsageEnvironment(
   };
 }
 
-/** When `agy` signed in via the OS keyring (macOS Keychain) with no token file on disk, run against the user's keyring. */
-export function antigravityKeychainUsageEnvironment(
-  baseEnv: NodeJS.ProcessEnv,
-  caBundlePath: string | undefined,
-) {
-  const environment: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
-  }
-  return {
-    ...environment,
-    ...(caBundlePath !== undefined &&
-    baseEnv.SSL_CERT_FILE === undefined &&
-    baseEnv.SSL_CERT_DIR === undefined
-      ? { SSL_CERT_FILE: caBundlePath }
-      : {}),
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-  };
-}
-
 class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkError>()(
   "AntigravitySkillLinkError",
   { link: Schema.String, cause: Schema.Defect() },
@@ -347,15 +327,10 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
   }
 }
 
-const antigravityUserConfigDirectories = [["skills"], ["config", "plugins"]] as const;
-
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
-  ["config", "AGENTS.md"],
-  ["config", "hooks.json"],
   ["config", "mcp_config.json"],
-  ["config", "skills.json"],
 ] as const;
 
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
@@ -498,7 +473,7 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
-/** Private GEMINI_HOME isolates credentials; link global skills, plugins, rules, hooks, and MCP config from ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -514,14 +489,6 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
-    ...antigravityUserConfigDirectories.map(
-      (segments) =>
-        [
-          path.join(input.profileDirectory, ...segments),
-          path.join(userGemini, ...segments),
-          directoryType,
-        ] as const,
-    ),
     [
       path.join(input.profileDirectory, "config", "rules"),
       path.join(userGemini, "config", "rules"),
@@ -552,20 +519,14 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       }
       const existing = yield* fs.readLink(link).pipe(
         Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
-        // An empty folder or 0-byte file is the harness's placeholder from a launch without the link
-        // (the CLI writes a 0-byte mcp_config.json). Non-empty files or folders are never deleted.
+        // An empty folder or file is the harness's placeholder from a launch without the link
+        // (the CLI writes a 0-byte mcp_config.json). rmdir refuses a non-empty folder.
         Effect.catch((error) =>
           Effect.tryPromise({
             try: async () => {
-              if (type === "file") {
-                const stat = await NodeFSP.lstat(link);
-                if (stat.isFile() && stat.size === 0) {
-                  await NodeFSP.unlink(link);
-                  return;
-                }
-                throw error;
-              }
-              await NodeFSP.rmdir(link);
+              const info = await NodeFSP.lstat(link);
+              if (info.isFile() && info.size === 0) return NodeFSP.unlink(link);
+              return NodeFSP.rmdir(link);
             },
             catch: (cause) => new AntigravitySkillLinkError({ link, cause }),
           }).pipe(

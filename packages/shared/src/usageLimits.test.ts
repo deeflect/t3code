@@ -183,8 +183,8 @@ describe("new thread model fallback", () => {
       ["opencode", "console-custom"],
     ],
     ["opencode", ["budget_all"], "opencode/model", true, undefined, ["opencode", "console-custom"]],
-    ["antigravity", ["claude-gpt-5h"], "gemini-4-neon", false, undefined, undefined],
-    ["antigravity", ["claude-gpt-5h"], "claude-opus-5-5", true, undefined, undefined],
+    ["antigravity", ["3p-5h"], "gemini-4-neon", false, undefined, undefined],
+    ["antigravity", ["3p-5h"], "claude-opus-5-5", true, undefined, undefined],
     ["antigravity", ["gemini-5h"], "claude-opus-5-5", false, undefined, undefined],
     ["antigravity", ["gemini-5h"], "gemini-4-neon", true, undefined, undefined],
     ["claudeAgent", ["seven_day_fable"], "claude-opus-5-5", false, undefined, undefined],
@@ -229,23 +229,18 @@ describe("new thread model fallback", () => {
   );
   it("scopes model pools for antigravity, claude, cursor, and opencode", () => {
     const antigravity = ProviderDriverKind.make("antigravity");
-    const agyWindows = [
-      { id: "claude-gpt-5h" },
-      { id: "gemini-5h" },
-      { id: "claude-gpt-7d" },
-      { id: "gemini-7d" },
-    ];
+    const agyWindows = [{ id: "3p-5h" }, { id: "gemini-5h" }, { id: "3p-7d" }, { id: "gemini-7d" }];
     expect(usageWindowsForModel(antigravity, agyWindows, "gemini-4-neon")).toEqual([
       { id: "gemini-5h" },
       { id: "gemini-7d" },
     ]);
     expect(usageWindowsForModel(antigravity, agyWindows, "claude-opus-5-5")).toEqual([
-      { id: "claude-gpt-5h" },
-      { id: "claude-gpt-7d" },
+      { id: "3p-5h" },
+      { id: "3p-7d" },
     ]);
     expect(usageWindowsForModel(antigravity, agyWindows, "gpt-oss-120b")).toEqual([
-      { id: "claude-gpt-5h" },
-      { id: "claude-gpt-7d" },
+      { id: "3p-5h" },
+      { id: "3p-7d" },
     ]);
     expect(usageWindowsForModel(antigravity, agyWindows, null)).toEqual(agyWindows);
 

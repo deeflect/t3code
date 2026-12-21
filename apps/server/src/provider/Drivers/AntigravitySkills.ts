@@ -300,8 +300,10 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const userGemini = path.join(input.userHome, ".gemini");
-  const [configSkills, cliSkills] = antigravityUserSkillDirectories(path, userGemini);
+  const [configSkills, cliSkills] = antigravityUserSkillDirectories(
+    path,
+    path.join(input.userHome, ".gemini"),
+  );
   const [profileConfigSkills, profileCliSkills] = antigravityUserSkillDirectories(
     path,
     input.profileDirectory,
@@ -324,7 +326,6 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   });
   const roots = [
     ...(yield* userSkillRoots(profileConfigSkills, configSkills)),
-    userRoot(path.join(userGemini, "skills")),
     { directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project", agentRoot: false },
     ...(yield* userSkillRoots(profileCliSkills, cliSkills)),
     { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },

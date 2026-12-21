@@ -71,9 +71,9 @@ it("estimates for drivers with cache thresholds and skips unknown ones", () => {
 
 it("aligns Antigravity pill percentage and rows to the active model pool", () => {
   const antigravity = makeProvider("antigravity", [
-    { id: "claude-gpt-5h", kind: "session", label: "Claude+GPT 5h", usedPercent: 100 },
+    { id: "3p-5h", kind: "session", label: "Claude+GPT 5h", usedPercent: 100 },
     { id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 10 },
-    { id: "claude-gpt-7d", kind: "weekly", label: "Claude+GPT 7d", usedPercent: 50 },
+    { id: "3p-7d", kind: "weekly", label: "Claude+GPT 7d", usedPercent: 50 },
     { id: "gemini-7d", kind: "weekly", label: "Gemini 7d", usedPercent: 23 },
   ]);
 
@@ -102,10 +102,10 @@ it("aligns Antigravity pill percentage and rows to the active model pool", () =>
     lastUsedAt,
   );
   expect(claude.limits.map((l) => [l.key, l.left])).toEqual([
-    ["claude-gpt-5h", 0],
-    ["claude-gpt-7d", 50],
+    ["3p-5h", 0],
+    ["3p-7d", 50],
   ]);
-  expect(claude.tightest?.key).toBe("claude-gpt-7d");
+  expect(claude.tightest?.key).toBe("3p-7d");
   expect(claude.tightest?.left).toBe(50);
 });
 

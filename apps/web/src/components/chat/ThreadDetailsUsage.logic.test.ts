@@ -132,9 +132,9 @@ describe("resolveThreadDetailsLimits", () => {
       ...claudeInstance({
         checkedAt,
         windows: [
-          { id: "claude-gpt-5h", kind: "session", label: "Claude+GPT 5h", usedPercent: 100 },
+          { id: "3p-5h", kind: "session", label: "Claude+GPT 5h", usedPercent: 100 },
           { id: "gemini-5h", kind: "session", label: "Gemini 5h", usedPercent: 10 },
-          { id: "claude-gpt-7d", kind: "weekly", label: "Claude+GPT 7d", usedPercent: 50 },
+          { id: "3p-7d", kind: "weekly", label: "Claude+GPT 7d", usedPercent: 50 },
           { id: "gemini-7d", kind: "weekly", label: "Gemini 7d", usedPercent: 23 },
         ],
       }),
@@ -158,6 +158,6 @@ describe("resolveThreadDetailsLimits", () => {
     );
     expect(
       claudeModel?.kind === "instance" ? claudeModel.limits.windows.map((w) => w.id) : [],
-    ).toEqual(["claude-gpt-5h", "claude-gpt-7d"]);
+    ).toEqual(["3p-5h", "3p-7d"]);
   });
 });
