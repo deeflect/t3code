@@ -1101,7 +1101,7 @@ export const Composer = memo(function Composer(props: {
     return expand;
   });
   const showingAudioHint = useRef(false);
-  const _startVoiceInput = async () => {
+  const startVoiceInput = async () => {
     if (showingAudioHint.current) return;
     if (!acceptsAudio || rawAudioEnabled !== null) return dictation.start();
     showingAudioHint.current = true;
@@ -1126,6 +1126,7 @@ export const Composer = memo(function Composer(props: {
   const recording = phase === "recording";
   const transcribing = phase === "transcribing" || phase === "post-processing";
   const dictating = phase === "preparing" || phase === "recording" || transcribing;
+  const dictationBusy = phase === "preparing" || transcribing;
   const attachmentBlock = attachmentSendBlockReason(
     environmentId,
     [...keptAttachments.map(({ id }) => ({ id })), ...attachments],
@@ -1767,6 +1768,16 @@ export const Composer = memo(function Composer(props: {
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
       <ModelChip threadRef={props.threadRef} compact={!expanded} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
+      {dictation.isAvailable || dictating ? (
+        <RoundButton
+          icon={phase === "recording" ? "stop.fill" : "mic"}
+          onPress={phase === "recording" ? dictation.stop : () => void startVoiceInput()}
+          filled={false}
+          large={usesLargeControls}
+          enabled={!dictation.sendQueued && (recording || editable)}
+          busy={dictationBusy}
+        />
+      ) : null}
       {dictating ? (
         <SendButton
           presentation={presentation}

@@ -149,6 +149,7 @@ import { useComposerCommandMenu } from "./use-composer-command-menu";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
+  ComposerDictationButton,
   ComposerDictationError,
   ComposerDictationLevelPill,
 } from "../voice-input/ComposerDictationControl";
@@ -601,7 +602,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
     onChangeSelection: composerMenu.onSelectionChange,
   });
-  const _startVoiceInput = () => {
+  const startVoiceInput = () => {
     if (showingAudioHint.current) return;
     if (!acceptsAudio || rawAudioEnabled !== undefined) return voiceInput.start();
     showingAudioHint.current = true;
@@ -636,7 +637,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   };
   const isEditorLocked = composerLocked || voiceInput.freezesEditor;
   const isSubmissionLocked = composerLocked || voiceInput.blocksSubmission;
-  const _voicePresentation = resolveVoiceComposerPresentation(
+  const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     messages,
     voiceInput.rawAudio,
@@ -1379,6 +1380,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   {contextUsageControl}
                   {modelControl}
                 </Animated.View>
+                <ComposerDictationButton
+                  size={usesLargeControls ? "large" : "regular"}
+                  state={voiceInput.state}
+                  statusLabel={voicePresentation.statusLabel}
+                  rawAudio={acceptsAudio && rawAudioEnabled === true}
+                  isAvailable={voiceInput.isAvailable}
+                  disabled={isSubmissionLocked}
+                  onStart={startVoiceInput}
+                  onStop={voiceInput.stop}
+                  onCancel={voiceInput.cancel}
+                />
                 {showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
