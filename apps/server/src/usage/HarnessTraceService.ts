@@ -1,4 +1,7 @@
-import { HarnessTraceSummary, type HarnessTraceSummaryInput } from "@t3tools/contracts";
+import {
+  HarnessTraceSummary,
+  type HarnessTraceSummaryInput,
+} from "@t3tools/contracts/harnessTrace";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Cache from "effect/Cache";

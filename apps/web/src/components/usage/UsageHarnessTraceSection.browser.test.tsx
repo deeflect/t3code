@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
@@ -6,7 +6,8 @@ import { UsageHarnessTraceSection } from "./UsageHarnessTraceSection";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fork browser test provides static harness trace atoms.
 vi.mock("../../state/server", async () => {
-  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const AsyncResult = await import("effect/reactivity/AsyncResult");
+  const Atom = await import("effect/reactivity/Atom");
   return {
     serverEnvironment: {
       harnessTraceSummary: ({ input }: { input: { days: number } }) =>

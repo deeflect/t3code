@@ -4,11 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type {
-  OrchestrationV2TurnItem,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerUsageLimits";
 import * as DateTime from "effect/DateTime";
 
 interface HerdtrudeWindow {
