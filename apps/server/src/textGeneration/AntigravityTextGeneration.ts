@@ -60,7 +60,7 @@ const gitInspectionFlags = new Set([
   "-s",
 ]);
 
-function isReadOnlyReviewTool(request: RequestPermissionRequest) {
+function isReadOnlyReviewTool(request: RequestPermissionRequest, isCwd: (dir: string) => boolean) {
   const { kind, rawInput, _meta } = request.toolCall;
   if (
     isAntigravityUserInputRequest(request) ||
@@ -74,6 +74,11 @@ function isReadOnlyReviewTool(request: RequestPermissionRequest) {
     (key) => key in rawInput,
   );
   if (!commandKey || ambiguous) return false;
+  const runIn = ["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"].map(
+    (key) => rawInput[key],
+  );
+  if (runIn.some((dir) => dir !== undefined && (typeof dir !== "string" || !isCwd(dir))))
+    return false;
   const command = rawInput[commandKey];
   // Accept literal arguments and known inspection flags; shells and Git both interpret other syntax.
   if (typeof command !== "string" || /[^a-zA-Z0-9_./:~^@=+ \t-]/u.test(command)) return false;
@@ -85,7 +90,8 @@ function isReadOnlyReviewTool(request: RequestPermissionRequest) {
     (subcommand === "diff" || subcommand === "log" || subcommand === "show") &&
     args.every(
       (arg) =>
-        /^[a-zA-Z0-9_.]/u.test(arg) ||
+        // Git reads paths outside the checkout as `--no-index` files.
+        (/^[a-zA-Z0-9_.]/u.test(arg) && !/(?:^|\/)\.\.(?:\/|$)/u.test(arg)) ||
         gitInspectionFlags.has(arg) ||
         /^(?:-\d+|-n\d+|-U\d+|--(?:unified|max-count)=\d+)$/u.test(arg),
     )
@@ -237,7 +243,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
               ).pipe(Effect.as({ outcome: { outcome: "cancelled" as const } }));
             }
             const kind =
-              request.sessionId === sessionId && isReadOnlyReviewTool(request)
+              request.sessionId === sessionId &&
+              isReadOnlyReviewTool(request, (dir) => path.resolve(cwd, dir) === path.resolve(cwd))
                 ? "allow_once"
                 : "reject_once";
             const option = request.options.find((entry) => entry.kind === kind);

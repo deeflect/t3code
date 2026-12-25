@@ -5569,6 +5569,48 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }),
   );
 
+  it.effect("keeps a thread with its schedule when a move races its promotion", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const destination = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-race-" });
+      const newProjectId = ProjectId.make("race-destination");
+      yield* projects.create({
+        commandId: CommandId.make("race-project"),
+        projectId: newProjectId,
+        title: "Destination",
+        workspaceRoot: destination,
+      });
+      const { folder, createThread } = yield* setup("race");
+      const threadId = yield* createThread("main", folder);
+      const { task } = yield* tasks.upsert({
+        id: ScheduledTaskId.make("race-bound"),
+        title: "Bound",
+        prompt: "Check in",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: SCRATCH_PROJECT_ID,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const target = { type: "project", projectId: newProjectId } as const;
+      yield* Effect.all(
+        [workspace.promote({ threadId }), workspace.moveWorkspace({ threadId, target })],
+        { concurrency: "unbounded", mode: "result" },
+      );
+      const shell = yield* shellOf(threadId);
+      const saved = (yield* tasks.list()).tasks.find((candidate) => candidate.id === task.id);
+      assert.equal(saved?.projectId, shell?.projectId);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("finishes a partial move from either thread", () =>
     Effect.gen(function* () {
       const promotion = yield* ThreadWorkspaceService.ThreadWorkspaceService;

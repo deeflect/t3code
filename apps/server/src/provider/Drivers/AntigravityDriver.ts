@@ -94,6 +94,7 @@ import {
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
+import { gitConfigEntriesEnv } from "../../vcs/VcsProcess.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -709,7 +710,20 @@ export const AntigravityDriver: ProviderDriver<
           profile,
           ...(options?.sandbox ? { extraArgs: ["--sandbox"] } : {}),
           cwd,
-          baseEnv,
+          // Review guides auto-approve Git reads; a project folder can hold a fake bare repository.
+          baseEnv: options?.sandbox
+            ? {
+                ...baseEnv,
+                ...gitConfigEntriesEnv(
+                  baseEnv,
+                  [
+                    ["safe.bareRepository", "explicit"],
+                    ["core.fsmonitor", "false"],
+                  ],
+                  hostPlatform,
+                ),
+              }
+            : baseEnv,
           auth,
           logFile,
         }),

@@ -362,7 +362,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         const fixture = yield* makeFixture({
           isolatedProfile: true,
           initialModel: "gemini-native-default",
-          prompt: ({ emit, permission }) =>
+          prompt: ({ emit, permission, cwd }) =>
             Effect.gen(function* () {
               const choices = [
                 { kind: "allow_always", optionId: "always", name: "Always" },
@@ -397,6 +397,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
                   kind: "execute",
                   rawInput: { commandLine: "git diff abc123...HEAD -- src/main.ts" },
                 },
+                { kind: "execute", rawInput: { CommandLine: "git log -n 5", Cwd: cwd } },
               ];
               for (const tool of allowed) {
                 expect((yield* request(tool)).outcome).toEqual({
@@ -415,6 +416,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
                 { kind: "think", toolCallId: "interaction_1" },
                 { kind: "execute", rawInput: {} },
                 { kind: "execute", rawInput: { CommandLine: "git diff", command: "git reset" } },
+                { kind: "execute", rawInput: { CommandLine: "git log -n 5", Cwd: "/" } },
                 ...[
                   "git add file",
                   "git -c key=value diff",
@@ -427,6 +429,8 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
                   "git diff --ext-diff",
                   "git show --textconv",
                   "git diff --no-index a b",
+                  "git diff ../secret.txt keep.txt",
+                  "git diff -- src/../../secret.txt",
                   "git diff; git log",
                   "git diff && git log",
                   "git show | cat",

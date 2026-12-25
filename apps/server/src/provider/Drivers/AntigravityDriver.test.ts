@@ -523,6 +523,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(yield* fs.exists(profile.home)).toBe(false);
         }
         expect(launches[2]?.cwd).toBe(checkout);
+        const gitConfig = (environment: Record<string, string | undefined> = {}) =>
+          Array.from(
+            { length: Number(environment.GIT_CONFIG_COUNT ?? 0) },
+            (_, i) =>
+              `${environment[`GIT_CONFIG_KEY_${i}`]}=${environment[`GIT_CONFIG_VALUE_${i}`]}`,
+          );
+        expect(gitConfig(launches[2]?.environment)).toEqual(
+          expect.arrayContaining(["safe.bareRepository=explicit", "core.fsmonitor=false"]),
+        );
+        expect(gitConfig(launches[1]?.environment)).not.toContain("core.fsmonitor=false");
         expect(yield* fs.readDirectory(config)).toEqual(
           expect.arrayContaining(["hooks.json", "mcp_config.json"]),
         );

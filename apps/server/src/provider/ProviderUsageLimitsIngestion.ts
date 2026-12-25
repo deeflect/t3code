@@ -35,7 +35,10 @@ export const layer = Layer.effectDiscard(
             return;
           }
           lastTriggeredMs.set(instanceId, nowMs);
-          yield* providers.refreshUsageLimits(instanceId).pipe(Effect.forkIn(scope));
+          // A plain refresh can reuse a read from before the limit hit; the cooldown bounds launches.
+          yield* providers
+            .refreshUsageLimits(instanceId, { fresh: true })
+            .pipe(Effect.forkIn(scope));
         }),
       ),
     );

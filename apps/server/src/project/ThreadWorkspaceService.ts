@@ -437,7 +437,13 @@ const make = Effect.gen(function* () {
     (effect, input) => moves.withLock(input.threadId, effect),
   );
 
-  return ThreadWorkspaceService.of({ promote, moveWorkspace });
+  return ThreadWorkspaceService.of({
+    // A racing move would leave the thread's tasks in the promoted project.
+    promote: Effect.fn("ThreadWorkspaceService.lockedPromote")((input) =>
+      moves.withLock(input.threadId, promote(input)),
+    ),
+    moveWorkspace,
+  });
 });
 
 export const layer = Layer.effect(ThreadWorkspaceService, make);
