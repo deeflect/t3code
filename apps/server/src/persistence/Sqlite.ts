@@ -107,6 +107,8 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
+      // 64 MB page cache prevents repeated disk reads on multi-GB statev2.sqlite databases.
+      yield* sql`PRAGMA cache_size = -65536;`;
       if (latest < BUILD_MIGRATION_HEAD) {
         // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
         yield* sql`PRAGMA temp_store = FILE;`;
