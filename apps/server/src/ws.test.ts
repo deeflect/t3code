@@ -16,7 +16,10 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  authScopeResponse,
   type AuthAccessStreamEvent,
+  type AuthClientSession,
+  type AuthPairingLink,
 } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
@@ -70,6 +73,7 @@ import {
   expandCompactServerConfig,
   expandProviderModelCapabilities,
   serverConfigSnapshotDigest,
+  type ServerLifecycleStreamEvent,
   type ServerProvider,
 } from "@t3tools/contracts/server";
 import {
@@ -136,8 +140,13 @@ import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
+import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
+import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts";
+import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
+import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as ServerSettings from "./serverSettings.ts";
 
@@ -153,6 +162,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import { makeMcpTestBaseLayer } from "../testkit/McpToolkitSupport.ts";
+import { backgroundPolicyTestLayer } from "../testkit/PullRequestFixtures.ts";
 import {
   makeMessage,
   makeProviderSession,
@@ -2195,6 +2205,704 @@ it.effect("access changes made while the snapshot loads reach the client after i
     });
     yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect(
+  "subscribeAuthAccess stays bounded under a stalled consumer burst and resyncs latest state",
+  () =>
+    Effect.gen(function* () {
+      const currentSessionId = AuthSessionId.make("current");
+      const makeClientSession = (id: string): AuthClientSession => ({
+        sessionId: AuthSessionId.make(id),
+        subject: id,
+        ...authScopeResponse([AuthAccessReadScope]),
+        method: "browser-session-cookie",
+        client: { deviceType: "desktop" },
+        issuedAt: TEST_DEFAULT_DATE,
+        expiresAt: TEST_DEFAULT_DATE,
+        lastConnectedAt: TEST_DEFAULT_DATE,
+        connected: true,
+        current: id === currentSessionId,
+      });
+      const makePairingLink = (id: string): AuthPairingLink => ({
+        id,
+        ...authScopeResponse([AuthAccessReadScope]),
+        subject: id,
+        createdAt: TEST_DEFAULT_DATE,
+        expiresAt: TEST_DEFAULT_DATE,
+      });
+
+      const initialSession = makeClientSession("initial-session");
+      const survivingSession = makeClientSession("surviving-session");
+      const initialLink = makePairingLink("initial-link");
+      const activeSessions = new Map<AuthSessionId, AuthClientSession>([
+        [initialSession.sessionId, initialSession],
+      ]);
+      const activeLinks = new Map<string, AuthPairingLink>([[initialLink.id, initialLink]]);
+
+      const pairingChanges = yield* PubSub.unbounded<PairingGrantStore.BootstrapCredentialChange>();
+      const sessionChanges = yield* PubSub.unbounded<SessionStore.SessionCredentialChange>();
+      const subscribed = yield* Queue.unbounded<void>();
+      const pairingBurstDrained = yield* Deferred.make<void>();
+      const sessionBurstDrained = yield* Deferred.make<void>();
+      const subscribeWithDrainGate = <A>(
+        changes: PubSub.PubSub<A>,
+        afterFirstBatch: Deferred.Deferred<void>,
+      ) =>
+        Stream.unwrap(
+          PubSub.subscribe(changes).pipe(
+            Effect.tap(() => Queue.offer(subscribed, undefined)),
+            Effect.map((subscription) => {
+              let sawBatch = false;
+              return Stream.fromPull(
+                Effect.succeed(
+                  Effect.suspend(() =>
+                    (sawBatch ? Deferred.succeed(afterFirstBatch, undefined) : Effect.void).pipe(
+                      Effect.andThen(PubSub.takeAll(subscription)),
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          sawBatch = true;
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        );
+
+      const responses = yield* Queue.unbounded<AuthAccessStreamEvent>();
+      const server = yield* RpcServer.makeNoSerialization(Ws.AuthAccessWsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Chunk"
+            ? Effect.forEach(
+                response.values,
+                (event) => Queue.offer(responses, event as AuthAccessStreamEvent),
+                { discard: true },
+              )
+            : Effect.void,
+      }).pipe(
+        Effect.provide(
+          Ws.layerAuthAccessWsRpc(currentSessionId).pipe(
+            Layer.merge(RpcAuthorization.layer([AuthAccessReadScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                overrideService(EnvironmentAuth.EnvironmentAuth, {
+                  listPairingLinks: () => Effect.sync(() => Array.from(activeLinks.values())),
+                  listClientSessions: () => Effect.sync(() => Array.from(activeSessions.values())),
+                  listConnectDevices: () => Effect.succeed([]),
+                }),
+                overrideService(PairingGrantStore.PairingGrantStore, {
+                  streamChanges: subscribeWithDrainGate(pairingChanges, pairingBurstDrained),
+                }),
+                overrideService(SessionStore.SessionStore, {
+                  streamChanges: subscribeWithDrainGate(sessionChanges, sessionBurstDrained),
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const requestId = RpcMessage.RequestId("auth-access-burst");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeAuthAccess,
+        payload: {},
+        headers: Headers.empty,
+      });
+      const initial = yield* Queue.take(responses);
+      assert.deepEqual(initial, {
+        version: 1,
+        revision: 1,
+        type: "snapshot",
+        payload: {
+          pairingLinks: [initialLink],
+          clientSessions: [initialSession],
+          connectDevices: [],
+        },
+      });
+      yield* Queue.take(subscribed);
+      yield* Queue.take(subscribed);
+
+      // Withhold the initial Ack while a burst revokes initial credentials, churns 200+ sessions, and leaves one survivor.
+      activeLinks.delete(initialLink.id);
+      activeSessions.delete(initialSession.sessionId);
+      const sessionBurst: Array<SessionStore.SessionCredentialChange> = [
+        { type: "clientRemoved", sessionId: initialSession.sessionId },
+      ];
+      for (let index = 0; index < 128; index += 1) {
+        const transient = makeClientSession(`transient-${index}`);
+        sessionBurst.push(
+          { type: "clientUpserted", clientSession: transient },
+          { type: "clientRemoved", sessionId: transient.sessionId },
+        );
+      }
+      activeSessions.set(survivingSession.sessionId, survivingSession);
+      sessionBurst.push({ type: "clientUpserted", clientSession: survivingSession });
+
+      yield* PubSub.publish(pairingChanges, { type: "pairingLinkRemoved", id: initialLink.id });
+      yield* PubSub.publishAll(sessionChanges, sessionBurst);
+      yield* Deferred.await(pairingBurstDrained);
+      yield* Deferred.await(sessionBurstDrained);
+
+      assert.equal(yield* PubSub.size(pairingChanges), 0);
+      assert.equal(yield* PubSub.size(sessionChanges), 0);
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      const resynced = yield* Queue.take(responses);
+      assert.deepEqual(resynced, {
+        version: 1,
+        revision: 2,
+        type: "snapshot",
+        payload: {
+          pairingLinks: [],
+          clientSessions: [survivingSession],
+          connectDevices: [],
+        },
+      });
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+      yield* server.write(0, { _tag: "Ack", requestId });
+
+      activeSessions.delete(survivingSession.sessionId);
+      yield* PubSub.publish(sessionChanges, {
+        type: "clientRemoved",
+        sessionId: survivingSession.sessionId,
+      });
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        revision: 3,
+        type: "clientRemoved",
+        payload: { sessionId: survivingSession.sessionId },
+      });
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect(
+  "subscribeServerLifecycle coalesces stalled consumer bursts without dropping welcome or ready transitions",
+  () =>
+    Effect.gen(function* () {
+      const descriptor = {
+        environmentId: EnvironmentId.make("env-lifecycle"),
+        label: "Lifecycle Host",
+        platform: { os: "darwin" as const, arch: "arm64" as const },
+        serverVersion: "0.2.0",
+        capabilities: { repositoryIdentity: true },
+      };
+      const initialMigration: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 1,
+        type: "legacyThreadMigration",
+        payload: { status: "running", totalThreadCount: 300 },
+      };
+      const lifecyclePubSub = yield* PubSub.unbounded<ServerLifecycleStreamEvent>();
+      const subscribed = yield* Deferred.make<void>();
+      const burstDrained = yield* Deferred.make<void>();
+      let snapshotState: {
+        readonly sequence: number;
+        readonly events: ReadonlyArray<ServerLifecycleStreamEvent>;
+      } = {
+        sequence: 1,
+        events: [initialMigration],
+      };
+
+      const responses = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
+      const server = yield* RpcServer.makeNoSerialization(
+        Ws.ServerLifecycleAndTelemetryWsRpcGroup,
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(
+                  response.values,
+                  (event) => Queue.offer(responses, event as ServerLifecycleStreamEvent),
+                  { discard: true },
+                )
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          Ws.layerServerLifecycleAndTelemetryWsRpc(AuthSessionId.make("lifecycle-session")).pipe(
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                layerTestAnalytics,
+                backgroundPolicyTestLayer(),
+                ResourceTelemetry.layer.pipe(
+                  Layer.provide(
+                    Layer.mergeAll(
+                      NativeTelemetryClient.layerTest(),
+                      DesktopTelemetryReceiver.layerTest(),
+                      ResourceAttribution.layer,
+                    ),
+                  ),
+                ),
+                overrideService(ServerLifecycleEvents.ServerLifecycleEvents, {
+                  snapshot: Effect.sync(() => snapshotState),
+                  stream: Stream.unwrap(
+                    PubSub.subscribe(lifecyclePubSub).pipe(
+                      Effect.tap(() => Deferred.succeed(subscribed, undefined)),
+                      Effect.map((subscription) => {
+                        let sawBatch = false;
+                        return Stream.fromPull(
+                          Effect.succeed(
+                            Effect.suspend(() =>
+                              (sawBatch
+                                ? Deferred.succeed(burstDrained, undefined)
+                                : Effect.void
+                              ).pipe(
+                                Effect.andThen(PubSub.takeAll(subscription)),
+                                Effect.tap(() =>
+                                  Effect.sync(() => {
+                                    sawBatch = true;
+                                  }),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                }).pipe(Layer.provide(ServerLifecycleEvents.layer)),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const requestId = RpcMessage.RequestId("server-lifecycle-burst");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerLifecycle,
+        payload: {},
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), initialMigration);
+      yield* Deferred.await(subscribed);
+
+      const welcomeEvent: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 2,
+        type: "welcome",
+        payload: {
+          environment: descriptor,
+          cwd: "/workspace/app",
+          projectName: "app",
+          bootstrapStatus: "pending",
+        },
+      };
+      const readyEvent: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 3,
+        type: "ready",
+        payload: {
+          at: TEST_DEFAULT_ISO,
+          environment: descriptor,
+          updateOutcome: {
+            id: "upd-1",
+            fromVersion: "0.1.0",
+            targetVersion: "0.2.0",
+            status: "committed",
+          },
+        },
+      };
+      const migrationBurst: Array<ServerLifecycleStreamEvent> = Array.from(
+        { length: 256 },
+        (_, index) => ({
+          version: 1 as const,
+          sequence: index + 4,
+          type: "legacyThreadMigration" as const,
+          payload: {
+            status: index === 255 ? ("complete" as const) : ("running" as const),
+            totalThreadCount: 300,
+          },
+        }),
+      );
+      const finalMigration = migrationBurst[migrationBurst.length - 1]!;
+      snapshotState = {
+        sequence: finalMigration.sequence,
+        events: [finalMigration, readyEvent, welcomeEvent],
+      };
+
+      yield* PubSub.publishAll(lifecyclePubSub, [welcomeEvent, readyEvent, ...migrationBurst]);
+      yield* Deferred.await(burstDrained);
+
+      assert.equal(yield* PubSub.size(lifecyclePubSub), 0);
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      assert.deepEqual(
+        [yield* Queue.take(responses), yield* Queue.take(responses), yield* Queue.take(responses)],
+        [welcomeEvent, readyEvent, finalMigration],
+      );
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+      yield* server.write(0, { _tag: "Ack", requestId });
+
+      const completedWelcome: ServerLifecycleStreamEvent = {
+        ...welcomeEvent,
+        sequence: finalMigration.sequence + 1,
+        payload: { ...welcomeEvent.payload, bootstrapStatus: "complete" },
+      };
+      yield* PubSub.publish(lifecyclePubSub, completedWelcome);
+      assert.deepEqual(yield* Queue.take(responses), completedWelcome);
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+    }),
+);
+
+it.effect(
+  "subscribeServerLifecycle delivers out-of-order lower-sequence events of another type and drains on upstream completion",
+  () =>
+    Effect.gen(function* () {
+      const descriptor = {
+        environmentId: EnvironmentId.make("env-lifecycle-ooo"),
+        label: "Lifecycle Host",
+        platform: { os: "darwin" as const, arch: "arm64" as const },
+        serverVersion: "0.2.0",
+        capabilities: { repositoryIdentity: true },
+      };
+      const initialWelcome: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 1,
+        type: "welcome",
+        payload: {
+          environment: descriptor,
+          cwd: "/workspace/app",
+          projectName: "app",
+          bootstrapStatus: "pending",
+        },
+      };
+      const lifecycleQueue = yield* Queue.unbounded<ServerLifecycleStreamEvent, Cause.Done>();
+      const subscribed = yield* Deferred.make<void>();
+      const upstreamEnded = yield* Deferred.make<void>();
+
+      const responses = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const server = yield* RpcServer.makeNoSerialization(
+        Ws.ServerLifecycleAndTelemetryWsRpcGroup,
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(
+                  response.values,
+                  (event) => Queue.offer(responses, event as ServerLifecycleStreamEvent),
+                  { discard: true },
+                )
+              : response._tag === "Exit"
+                ? Queue.offer(exits, response.exit)
+                : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          Ws.layerServerLifecycleAndTelemetryWsRpc(
+            AuthSessionId.make("lifecycle-ooo-session"),
+          ).pipe(
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                layerTestAnalytics,
+                backgroundPolicyTestLayer(),
+                ResourceTelemetry.layer.pipe(
+                  Layer.provide(
+                    Layer.mergeAll(
+                      NativeTelemetryClient.layerTest(),
+                      DesktopTelemetryReceiver.layerTest(),
+                      ResourceAttribution.layer,
+                    ),
+                  ),
+                ),
+                overrideService(ServerLifecycleEvents.ServerLifecycleEvents, {
+                  snapshot: Effect.succeed({
+                    sequence: 1,
+                    events: [initialWelcome],
+                  }),
+                  stream: Stream.unwrap(
+                    Effect.as(
+                      Deferred.succeed(subscribed, undefined),
+                      Stream.fromQueue(lifecycleQueue).pipe(
+                        Stream.ensuring(Deferred.succeed(upstreamEnded, undefined)),
+                      ),
+                    ),
+                  ),
+                }).pipe(Layer.provide(ServerLifecycleEvents.layer)),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const requestId = RpcMessage.RequestId("server-lifecycle-ooo");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerLifecycle,
+        payload: {},
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), initialWelcome);
+      yield* server.write(0, { _tag: "Ack", requestId });
+      yield* Deferred.await(subscribed);
+
+      // Higher-sequence welcome (seq: 3) arrives and is delivered before lower-sequence legacyThreadMigration (seq: 2).
+      const completedWelcome: ServerLifecycleStreamEvent = {
+        ...initialWelcome,
+        sequence: 3,
+        payload: { ...initialWelcome.payload, bootstrapStatus: "complete" },
+      };
+      yield* Queue.offer(lifecycleQueue, completedWelcome);
+      assert.deepEqual(yield* Queue.take(responses), completedWelcome);
+      yield* server.write(0, { _tag: "Ack", requestId });
+
+      const outOfOrderMigration: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 2,
+        type: "legacyThreadMigration",
+        payload: { status: "running", totalThreadCount: 42 },
+      };
+      yield* Queue.offer(lifecycleQueue, outOfOrderMigration);
+      assert.deepEqual(yield* Queue.take(responses), outOfOrderMigration);
+
+      // Hold Ack while stale duplicates, a final ready event, and upstream stream completion happen.
+      const snapshotOverlapMigration: ServerLifecycleStreamEvent = {
+        ...outOfOrderMigration,
+        sequence: 1,
+      };
+      const staleWelcome: ServerLifecycleStreamEvent = {
+        ...initialWelcome,
+        sequence: 2,
+      };
+      const readyEvent: ServerLifecycleStreamEvent = {
+        version: 1,
+        sequence: 4,
+        type: "ready",
+        payload: {
+          at: TEST_DEFAULT_ISO,
+          environment: descriptor,
+          updateOutcome: {
+            id: "upd-ooo",
+            fromVersion: "0.1.0",
+            targetVersion: "0.2.0",
+            status: "committed",
+          },
+        },
+      };
+      yield* Queue.offerAll(lifecycleQueue, [
+        snapshotOverlapMigration,
+        staleWelcome,
+        outOfOrderMigration,
+        readyEvent,
+      ]);
+      Queue.endUnsafe(lifecycleQueue);
+      yield* Deferred.await(upstreamEnded);
+      yield* Effect.yieldNow;
+
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+      assert.isTrue(Option.isNone(yield* Queue.poll(exits)));
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      assert.deepEqual(yield* Queue.take(responses), readyEvent);
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      assert.isTrue(Exit.isSuccess(yield* Queue.take(exits)));
+    }),
+);
+
+it.effect(
+  "subscribeAuthAccess stays active after one source completes and drains final pending resync on full completion",
+  () =>
+    Effect.gen(function* () {
+      const currentSessionId = AuthSessionId.make("current");
+      const makeClientSession = (id: string): AuthClientSession => ({
+        sessionId: AuthSessionId.make(id),
+        subject: id,
+        ...authScopeResponse([AuthAccessReadScope]),
+        method: "browser-session-cookie",
+        client: { deviceType: "desktop" },
+        issuedAt: TEST_DEFAULT_DATE,
+        expiresAt: TEST_DEFAULT_DATE,
+        lastConnectedAt: TEST_DEFAULT_DATE,
+        connected: true,
+        current: id === currentSessionId,
+      });
+      const initialLink: AuthPairingLink = {
+        id: "initial-link",
+        ...authScopeResponse([AuthAccessReadScope]),
+        subject: "initial-link",
+        createdAt: TEST_DEFAULT_DATE,
+        expiresAt: TEST_DEFAULT_DATE,
+      };
+      const addedSession = makeClientSession("added-session");
+      const activeLinks = new Map<string, AuthPairingLink>([[initialLink.id, initialLink]]);
+      const activeSessions = new Map<AuthSessionId, AuthClientSession>();
+
+      const pairingQueue = yield* Queue.unbounded<
+        PairingGrantStore.BootstrapCredentialChange,
+        Cause.Done
+      >();
+      const sessionQueue = yield* Queue.unbounded<
+        SessionStore.SessionCredentialChange,
+        Cause.Done
+      >();
+      const pairingSubscribed = yield* Deferred.make<void>();
+      const sessionSubscribed = yield* Deferred.make<void>();
+      const pairingEnded = yield* Deferred.make<void>();
+      const sessionEnded = yield* Deferred.make<void>();
+
+      const responses = yield* Queue.unbounded<AuthAccessStreamEvent>();
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const server = yield* RpcServer.makeNoSerialization(Ws.AuthAccessWsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Chunk"
+            ? Effect.forEach(
+                response.values,
+                (event) => Queue.offer(responses, event as AuthAccessStreamEvent),
+                { discard: true },
+              )
+            : response._tag === "Exit"
+              ? Queue.offer(exits, response.exit)
+              : Effect.void,
+      }).pipe(
+        Effect.provide(
+          Ws.layerAuthAccessWsRpc(currentSessionId).pipe(
+            Layer.merge(RpcAuthorization.layer([AuthAccessReadScope])),
+            Layer.merge(
+              RpcInstrumentation.makeRpcInstrumentationLayer({
+                userAgent: undefined,
+                surface: undefined,
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                overrideService(EnvironmentAuth.EnvironmentAuth, {
+                  listPairingLinks: () => Effect.sync(() => Array.from(activeLinks.values())),
+                  listClientSessions: () => Effect.sync(() => Array.from(activeSessions.values())),
+                  listConnectDevices: () => Effect.succeed([]),
+                }),
+                overrideService(PairingGrantStore.PairingGrantStore, {
+                  streamChanges: Stream.unwrap(
+                    Effect.as(
+                      Deferred.succeed(pairingSubscribed, undefined),
+                      Stream.fromQueue(pairingQueue).pipe(
+                        Stream.ensuring(Deferred.succeed(pairingEnded, undefined)),
+                      ),
+                    ),
+                  ),
+                }),
+                overrideService(SessionStore.SessionStore, {
+                  streamChanges: Stream.unwrap(
+                    Effect.as(
+                      Deferred.succeed(sessionSubscribed, undefined),
+                      Stream.fromQueue(sessionQueue).pipe(
+                        Stream.ensuring(Deferred.succeed(sessionEnded, undefined)),
+                      ),
+                    ),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      const requestId = RpcMessage.RequestId("auth-access-completion");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeAuthAccess,
+        payload: {},
+        headers: Headers.empty,
+      });
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        revision: 1,
+        type: "snapshot",
+        payload: {
+          pairingLinks: [initialLink],
+          clientSessions: [],
+          connectDevices: [],
+        },
+      });
+      yield* server.write(0, { _tag: "Ack", requestId });
+      yield* Deferred.await(pairingSubscribed);
+      yield* Deferred.await(sessionSubscribed);
+
+      // Source 1 emits and ends; stream must remain open for Source 2.
+      activeLinks.delete(initialLink.id);
+      yield* Queue.offer(pairingQueue, { type: "pairingLinkRemoved", id: initialLink.id });
+      Queue.endUnsafe(pairingQueue);
+      yield* Deferred.await(pairingEnded);
+      yield* Effect.yieldNow;
+
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        revision: 2,
+        type: "pairingLinkRemoved",
+        payload: { id: initialLink.id },
+      });
+      yield* server.write(0, { _tag: "Ack", requestId });
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* Queue.poll(exits)));
+
+      // Source 2 emits a session upsert; withhold Ack while final changes + source completion queue up.
+      activeSessions.set(addedSession.sessionId, addedSession);
+      yield* Queue.offer(sessionQueue, { type: "clientUpserted", clientSession: addedSession });
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        revision: 3,
+        type: "clientUpserted",
+        payload: addedSession,
+      });
+
+      activeSessions.delete(addedSession.sessionId);
+      yield* Queue.offer(sessionQueue, {
+        type: "clientRemoved",
+        sessionId: addedSession.sessionId,
+      });
+      Queue.endUnsafe(sessionQueue);
+      yield* Deferred.await(sessionEnded);
+      yield* Effect.yieldNow;
+
+      assert.isTrue(Option.isNone(yield* Queue.poll(responses)));
+      assert.isTrue(Option.isNone(yield* Queue.poll(exits)));
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        revision: 4,
+        type: "clientRemoved",
+        payload: { sessionId: addedSession.sessionId },
+      });
+
+      yield* server.write(0, { _tag: "Ack", requestId });
+      assert.isTrue(Exit.isSuccess(yield* Queue.take(exits)));
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
 it.effect("on-demand clients get provider config without workspace snapshots", () =>

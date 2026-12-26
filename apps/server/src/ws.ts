@@ -149,6 +149,7 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
@@ -2986,19 +2987,77 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const liveBuffer = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
+              const wakeup = yield* Queue.dropping<void, Cause.Done>(1);
+              const pending = new Map<
+                ServerLifecycleStreamEvent["type"],
+                ServerLifecycleStreamEvent
+              >();
+              let snapshotSequence = 0;
+              const deliveredSequenceByType = new Map<ServerLifecycleStreamEvent["type"], number>();
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  pending.clear();
+                  deliveredSequenceByType.clear();
+                  Queue.shutdownUnsafe(wakeup);
+                }),
+              );
               yield* Effect.forkScoped(
                 lifecycleEvents.stream.pipe(
-                  Stream.runForEach((event) => Queue.offer(liveBuffer, event)),
+                  Stream.runForEach((event) =>
+                    Effect.sync(() => {
+                      if (
+                        event.sequence <= snapshotSequence ||
+                        (deliveredSequenceByType.get(event.type) ?? 0) >= event.sequence
+                      ) {
+                        return;
+                      }
+                      const previous = pending.get(event.type);
+                      if (previous !== undefined && previous.sequence >= event.sequence) {
+                        return;
+                      }
+                      pending.set(event.type, event);
+                      Queue.offerUnsafe(wakeup, undefined);
+                    }),
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      Queue.endUnsafe(wakeup);
+                    }),
+                  ),
                 ),
                 { startImmediately: true },
               );
               const snapshot = yield* lifecycleEvents.snapshot;
+              snapshotSequence = snapshot.sequence;
               const snapshotEvents = Array.from(snapshot.events).toSorted(
                 (left, right) => left.sequence - right.sequence,
               );
-              const liveEvents = Stream.fromQueue(liveBuffer).pipe(
-                Stream.filter((event) => event.sequence > snapshot.sequence),
+              for (const event of snapshotEvents) {
+                deliveredSequenceByType.set(event.type, event.sequence);
+              }
+              for (const [type, event] of pending) {
+                if (
+                  event.sequence <= snapshotSequence ||
+                  (deliveredSequenceByType.get(type) ?? 0) >= event.sequence
+                ) {
+                  pending.delete(type);
+                }
+              }
+              const liveEvents = Stream.fromQueue(wakeup).pipe(
+                Stream.map(() => {
+                  if (pending.size === 0) {
+                    return [];
+                  }
+                  const batch = Array.from(pending.values()).toSorted(
+                    (left, right) => left.sequence - right.sequence,
+                  );
+                  pending.clear();
+                  for (const event of batch) {
+                    deliveredSequenceByType.set(event.type, event.sequence);
+                  }
+                  return batch;
+                }),
+                Stream.flatMap(Stream.fromIterable),
               );
               return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
             }),
@@ -3012,6 +3071,13 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       });
     }),
   );
+
+const AUTH_ACCESS_LIVE_BUFFER_CAPACITY = 64;
+
+type AuthAccessIncrementalChange = Exclude<
+  PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange,
+  { readonly type: "connectDevicesChanged" }
+>;
 
 export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
   AuthAccessWsRpcGroup.toLayer(
@@ -3036,46 +3102,87 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
         [WS_METHODS.subscribeAuthAccess]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const liveBuffer = yield* Queue.unbounded<
-                PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange
-              >();
+              const wakeup = yield* Queue.dropping<void, Cause.Done>(1);
+              const pendingChanges: Array<AuthAccessIncrementalChange> = [];
+              let resyncNeeded = false;
+              let remainingSources = 2;
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  pendingChanges.length = 0;
+                  resyncNeeded = false;
+                  Queue.shutdownUnsafe(wakeup);
+                }),
+              );
+              const onSourceEnd = Effect.sync(() => {
+                if (--remainingSources === 0) {
+                  Queue.endUnsafe(wakeup);
+                }
+              });
+              const enqueueChange = (
+                change:
+                  | PairingGrantStore.BootstrapCredentialChange
+                  | SessionStore.SessionCredentialChange,
+              ) =>
+                Effect.sync(() => {
+                  if (!resyncNeeded) {
+                    // Device trust has no incremental event older clients could decode; overflow also falls back to a full snapshot.
+                    if (
+                      change.type === "connectDevicesChanged" ||
+                      pendingChanges.length >= AUTH_ACCESS_LIVE_BUFFER_CAPACITY
+                    ) {
+                      pendingChanges.length = 0;
+                      resyncNeeded = true;
+                    } else {
+                      pendingChanges.push(change);
+                    }
+                  }
+                  Queue.offerUnsafe(wakeup, undefined);
+                });
               // Each store subscribes only when consumed, so start both before the snapshot read.
               yield* Effect.forkScoped(
-                Stream.runForEach(bootstrapCredentials.streamChanges, (change) =>
-                  Queue.offer(liveBuffer, change),
+                Stream.runForEach(bootstrapCredentials.streamChanges, enqueueChange).pipe(
+                  Effect.ensuring(onSourceEnd),
                 ),
                 { startImmediately: true },
               );
               yield* Effect.forkScoped(
-                Stream.runForEach(sessions.streamChanges, (change) =>
-                  Queue.offer(liveBuffer, change),
+                Stream.runForEach(sessions.streamChanges, enqueueChange).pipe(
+                  Effect.ensuring(onSourceEnd),
                 ),
                 { startImmediately: true },
               );
               const initialSnapshot = yield* loadAuthAccessSnapshot();
-              const revisionRef = yield* Ref.make(1);
+              let nextRevision = 1;
 
               const liveEvents: Stream.Stream<AuthAccessStreamEvent, AuthAccessStreamError> =
-                Stream.fromQueue(liveBuffer).pipe(
-                  Stream.mapEffect((change) =>
-                    Ref.updateAndGet(revisionRef, (revision) => revision + 1).pipe(
-                      Effect.flatMap((revision) =>
-                        // Device trust has no incremental event older clients could decode.
-                        change.type === "connectDevicesChanged"
-                          ? loadAuthAccessSnapshot().pipe(
-                              Effect.map((payload): AuthAccessStreamEvent => ({
-                                version: 1,
-                                revision,
-                                type: "snapshot",
-                                payload,
-                              })),
-                            )
-                          : Effect.succeed(
-                              toAuthAccessStreamEvent(change, revision, currentSessionId),
-                            ),
+                Stream.fromQueue(wakeup).pipe(
+                  Stream.mapEffect(() => {
+                    if (resyncNeeded) {
+                      resyncNeeded = false;
+                      pendingChanges.length = 0;
+                      const revision = ++nextRevision;
+                      return loadAuthAccessSnapshot().pipe(
+                        Effect.map((payload): ReadonlyArray<AuthAccessStreamEvent> => [
+                          {
+                            version: 1,
+                            revision,
+                            type: "snapshot",
+                            payload,
+                          },
+                        ]),
+                      );
+                    }
+                    if (pendingChanges.length === 0) {
+                      return Effect.succeed<ReadonlyArray<AuthAccessStreamEvent>>([]);
+                    }
+                    const batch = pendingChanges.splice(0, pendingChanges.length);
+                    return Effect.succeed(
+                      batch.map((change) =>
+                        toAuthAccessStreamEvent(change, ++nextRevision, currentSessionId),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
+                  Stream.flatMap(Stream.fromIterable),
                 );
 
               return Stream.concat(
