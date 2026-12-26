@@ -371,7 +371,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
 
       event.preventDefault();
       event.stopPropagation();
-      toggleSidebar();
+      if (!event.repeat) toggleSidebar();
     };
 
     window.addEventListener("keydown", onKeyDown, true);
