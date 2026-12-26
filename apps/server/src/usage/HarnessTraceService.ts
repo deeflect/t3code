@@ -132,9 +132,11 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const bin = path.join(yield* HostProcess.HomeDirectory, ".local", "bin");
   const candidates = [
+    path.join(bin, "traka"),
+    "traka",
     path.join(bin, "herdr-trace"),
-    path.join(bin, "harness-trace"),
     "herdr-trace",
+    path.join(bin, "harness-trace"),
     "harness-trace",
   ];
   const lookup = Effect.fn("HarnessTraceService.lookup")(

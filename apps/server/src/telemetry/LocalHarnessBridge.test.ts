@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- tests inspect local harness bridge temp files directly.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -20,6 +21,49 @@ import {
   appendLocalUsageLimitsTrace,
   mirrorClaudeUsageLimits,
 } from "./LocalHarnessBridge.ts";
+
+const ENV_KEYS = [
+  "HOME",
+  "XDG_STATE_HOME",
+  "AGENT_STACK_STATE_DIR",
+  "T3CODE_LOCAL_TELEMETRY_LOG",
+  "AGENT_STACK_CLAUDE_LIMITS_PATH",
+  "HERTHRUDA_CLAUDE_LIMITS_PATH",
+  "VITEST",
+  "NODE_ENV",
+] as const;
+
+async function withEnv(
+  overrides: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    if (Object.hasOwn(overrides, key)) {
+      const value = overrides[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const SAMPLE_CLAUDE_WINDOW = {
+  id: "five_hour",
+  kind: "session" as const,
+  label: "Session",
+  windowDurationMins: 300,
+  usedPercent: 25,
+  resetsAt: "2026-11-30T20:00:00.000Z",
+};
 
 describe("LocalHarnessBridge", () => {
   it("appends local telemetry NDJSON events", async () => {
@@ -221,6 +265,166 @@ describe("LocalHarnessBridge", () => {
       expect(afterDedupe).toHaveLength(3);
     } finally {
       await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("no-ops telemetry writes for standalone users with no override and no existing stack dir", async () => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-standalone-home-"));
+    try {
+      await withEnv(
+        {
+          HOME: home,
+          XDG_STATE_HOME: undefined,
+          AGENT_STACK_STATE_DIR: undefined,
+          T3CODE_LOCAL_TELEMETRY_LOG: undefined,
+          VITEST: undefined,
+          NODE_ENV: undefined,
+        },
+        async () => {
+          await appendLocalTelemetryEvent("standalone.noop", { ok: true });
+          expect(NodeFS.existsSync(NodePath.join(home, ".local"))).toBe(false);
+        },
+      );
+    } finally {
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves telemetry log priority: override > agent-stack > traka > harness-trace", async () => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-stack-priority-"));
+    try {
+      const legacyDir = NodePath.join(home, ".local", "share", "harness-trace");
+      const trakaDir = NodePath.join(home, ".local", "share", "traka");
+      const defaultStackDir = NodePath.join(home, ".local", "state", "agent-stack");
+      const xdgStateHome = NodePath.join(home, "xdg-state");
+      const xdgStackDir = NodePath.join(xdgStateHome, "agent-stack");
+      const customStackDir = NodePath.join(home, "custom-stack");
+
+      const baseEnv = {
+        HOME: home,
+        XDG_STATE_HOME: undefined,
+        AGENT_STACK_STATE_DIR: undefined,
+        T3CODE_LOCAL_TELEMETRY_LOG: undefined,
+        VITEST: undefined,
+        NODE_ENV: undefined,
+      };
+
+      // 1. Falls back to harness-trace when only harness-trace exists.
+      await NodeFSP.mkdir(legacyDir, { recursive: true });
+      await withEnv(baseEnv, async () => {
+        await appendLocalTelemetryEvent("ev.legacy");
+      });
+      expect(NodeFS.existsSync(NodePath.join(legacyDir, "t3-events.ndjson"))).toBe(true);
+
+      // 2. Falls back to traka before harness-trace when traka exists.
+      await NodeFSP.mkdir(trakaDir, { recursive: true });
+      await withEnv(baseEnv, async () => {
+        await appendLocalTelemetryEvent("ev.traka");
+      });
+      expect(NodeFS.existsSync(NodePath.join(trakaDir, "t3-events.ndjson"))).toBe(true);
+
+      // 3. Uses default ~/.local/state/agent-stack/events.ndjson when agent-stack exists.
+      await NodeFSP.mkdir(defaultStackDir, { recursive: true });
+      await withEnv(baseEnv, async () => {
+        await appendLocalTelemetryEvent("ev.default-stack");
+      });
+      expect(NodeFS.existsSync(NodePath.join(defaultStackDir, "events.ndjson"))).toBe(true);
+
+      // 4. Respects XDG_STATE_HOME/agent-stack.
+      await NodeFSP.mkdir(xdgStackDir, { recursive: true });
+      await withEnv({ ...baseEnv, XDG_STATE_HOME: xdgStateHome }, async () => {
+        await appendLocalTelemetryEvent("ev.xdg-stack");
+      });
+      expect(NodeFS.existsSync(NodePath.join(xdgStackDir, "events.ndjson"))).toBe(true);
+
+      // 5. Respects AGENT_STACK_STATE_DIR over XDG_STATE_HOME.
+      await NodeFSP.mkdir(customStackDir, { recursive: true });
+      await withEnv(
+        { ...baseEnv, XDG_STATE_HOME: xdgStateHome, AGENT_STACK_STATE_DIR: customStackDir },
+        async () => {
+          await appendLocalTelemetryEvent("ev.custom-stack");
+        },
+      );
+      expect(NodeFS.existsSync(NodePath.join(customStackDir, "events.ndjson"))).toBe(true);
+
+      // 6. Respects T3CODE_LOCAL_TELEMETRY_LOG override even if parent dir does not exist yet.
+      const overridePath = NodePath.join(home, "explicit", "nested", "custom.ndjson");
+      await withEnv(
+        {
+          ...baseEnv,
+          AGENT_STACK_STATE_DIR: customStackDir,
+          T3CODE_LOCAL_TELEMETRY_LOG: overridePath,
+        },
+        async () => {
+          await appendLocalTelemetryEvent("ev.override");
+        },
+      );
+      expect(NodeFS.existsSync(overridePath)).toBe(true);
+    } finally {
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("mirrors claude-limits.json to agent-stack by default and gates missing dirs unless env-overridden", async () => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-claude-stack-"));
+    try {
+      const legacyHerthrudaDir = NodePath.join(home, "Library", "Application Support", "Herthruda");
+      await NodeFSP.mkdir(legacyHerthrudaDir, { recursive: true });
+
+      const baseEnv = {
+        HOME: home,
+        XDG_STATE_HOME: undefined,
+        AGENT_STACK_STATE_DIR: undefined,
+        AGENT_STACK_CLAUDE_LIMITS_PATH: undefined,
+        HERTHRUDA_CLAUDE_LIMITS_PATH: undefined,
+        VITEST: undefined,
+        NODE_ENV: undefined,
+      };
+
+      // Does NOT fall back to dead Herthruda default, and no-ops when agent-stack dir is absent.
+      await withEnv(baseEnv, async () => {
+        const wrote = await mirrorClaudeUsageLimits([SAMPLE_CLAUDE_WINDOW]);
+        expect(wrote).toBe(false);
+      });
+      expect(NodeFS.existsSync(NodePath.join(legacyHerthrudaDir, "claude-limits.json"))).toBe(
+        false,
+      );
+      expect(NodeFS.existsSync(NodePath.join(home, ".local", "state", "agent-stack"))).toBe(false);
+
+      // Writes to ${agentStackDir}/claude-limits.json when agent-stack dir exists.
+      const stackDir = NodePath.join(home, ".local", "state", "agent-stack");
+      await NodeFSP.mkdir(stackDir, { recursive: true });
+      await withEnv(baseEnv, async () => {
+        const wrote = await mirrorClaudeUsageLimits([SAMPLE_CLAUDE_WINDOW]);
+        expect(wrote).toBe(true);
+      });
+      expect(NodeFS.existsSync(NodePath.join(stackDir, "claude-limits.json"))).toBe(true);
+
+      // Honors explicit AGENT_STACK_CLAUDE_LIMITS_PATH over HERTHRUDA_CLAUDE_LIMITS_PATH and creates parent dir.
+      const agentStackLimits = NodePath.join(home, "new-agent-stack", "claude-limits.json");
+      const legacyLimits = NodePath.join(home, "new-legacy", "claude-limits.json");
+      await withEnv(
+        {
+          ...baseEnv,
+          AGENT_STACK_CLAUDE_LIMITS_PATH: agentStackLimits,
+          HERTHRUDA_CLAUDE_LIMITS_PATH: legacyLimits,
+        },
+        async () => {
+          const wrote = await mirrorClaudeUsageLimits([SAMPLE_CLAUDE_WINDOW]);
+          expect(wrote).toBe(true);
+        },
+      );
+      expect(NodeFS.existsSync(agentStackLimits)).toBe(true);
+      expect(NodeFS.existsSync(legacyLimits)).toBe(false);
+
+      // Honors legacy HERTHRUDA_CLAUDE_LIMITS_PATH when explicitly set in env.
+      await withEnv({ ...baseEnv, HERTHRUDA_CLAUDE_LIMITS_PATH: legacyLimits }, async () => {
+        const wrote = await mirrorClaudeUsageLimits([SAMPLE_CLAUDE_WINDOW]);
+        expect(wrote).toBe(true);
+      });
+      expect(NodeFS.existsSync(legacyLimits)).toBe(true);
+    } finally {
+      await NodeFSP.rm(home, { recursive: true, force: true });
     }
   });
 });

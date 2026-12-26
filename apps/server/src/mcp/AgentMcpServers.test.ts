@@ -422,3 +422,92 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
     assert.deepStrictEqual(names, ["custom-home"]);
   }),
 );
+
+it.effect("prefers ~/.gemini/config/mcp_config.json over legacy Antigravity config", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped();
+    yield* fs.makeDirectory(path.join(home, ".gemini", "config"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { "live-srv": { command: "live-mcp" } } }),
+    );
+    yield* fs.makeDirectory(path.join(home, ".gemini", "antigravity"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { "legacy-srv": { command: "legacy-mcp" } } }),
+    );
+    const agentServers = yield* AgentMcpServers.AgentMcpServers;
+    const { servers } = yield* agentServers.list.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+    assert.deepStrictEqual(
+      servers.map(({ name, sources }) => ({ name, sources })),
+      [
+        {
+          name: "live-srv",
+          sources: [
+            {
+              agent: "Antigravity",
+              driver: ProviderDriverKind.make("antigravity"),
+              file: "~/.gemini/config/mcp_config.json",
+            },
+          ],
+        },
+      ],
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      AgentMcpServers.layer.pipe(
+        Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect(
+  "falls back to legacy ~/.gemini/antigravity/mcp_config.json when live config is absent",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(path.join(home, ".gemini", "antigravity"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+        JSON.stringify({ mcpServers: { "legacy-srv": { command: "legacy-mcp" } } }),
+      );
+      const agentServers = yield* AgentMcpServers.AgentMcpServers;
+      const { servers } = yield* agentServers.list.pipe(
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.deepStrictEqual(
+        servers.map(({ name, sources }) => ({ name, sources })),
+        [
+          {
+            name: "legacy-srv",
+            sources: [
+              {
+                agent: "Antigravity",
+                driver: ProviderDriverKind.make("antigravity"),
+                file: "~/.gemini/antigravity/mcp_config.json",
+              },
+            ],
+          },
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        AgentMcpServers.layer.pipe(
+          Layer.provideMerge(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);

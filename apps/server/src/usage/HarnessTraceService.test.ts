@@ -87,19 +87,36 @@ const retro = {
   one_shot_win_count: 11,
 };
 
-const fixture = Effect.fnUntraced(function* (mode: "ok" | "missing" | "timeout" | "invalid") {
+const fixture = Effect.fnUntraced(function* (
+  mode: "ok" | "missing" | "timeout" | "invalid",
+  options?: {
+    readonly localBins?: ReadonlyArray<string>;
+    readonly pathBins?: ReadonlyArray<string>;
+  },
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-harness-trace-" });
   const bin = path.join(home, ".local", "bin");
   yield* fs.makeDirectory(bin, { recursive: true });
-  if (mode !== "missing")
-    yield* fs.writeFileString(path.join(bin, "harness-trace"), "", { mode: 0o755 });
+  const localBins = options?.localBins ?? (mode === "missing" ? [] : ["harness-trace"]);
+  for (const name of localBins) {
+    yield* fs.writeFileString(path.join(bin, name), "", { mode: 0o755 });
+  }
+  let pathEnv = "";
+  if (options?.pathBins && options.pathBins.length > 0) {
+    const extraBin = path.join(home, "extra-bin");
+    yield* fs.makeDirectory(extraBin, { recursive: true });
+    for (const name of options.pathBins) {
+      yield* fs.writeFileString(path.join(extraBin, name), "", { mode: 0o755 });
+    }
+    pathEnv = extraBin;
+  }
   const calls: ProcessRunner.ProcessRunInput[] = [];
   const service = yield* HarnessTraceService.HarnessTraceService.pipe(
     Effect.provide(HarnessTraceService.layer),
     Effect.provideService(HostProcess.HomeDirectory, home),
-    Effect.provideService(HostProcess.Environment, { PATH: "" }),
+    Effect.provideService(HostProcess.Environment, { PATH: pathEnv }),
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (input) => {
         calls.push(input);
@@ -117,7 +134,7 @@ const fixture = Effect.fnUntraced(function* (mode: "ok" | "missing" | "timeout" 
       },
     }),
   );
-  return { service, calls };
+  return { service, calls, home, path };
 }, Effect.provide(NodeServices.layer));
 
 it.effect("caches sanitized aggregates by window and expires the entry", () =>
@@ -174,4 +191,35 @@ it.effect.each(["missing", "timeout", "invalid"] as const)(
       });
       if (mode === "missing") expect(calls).toHaveLength(0);
     }),
+);
+
+it.effect("prefers traka in ~/.local/bin over legacy herdr-trace and harness-trace", () =>
+  Effect.gen(function* () {
+    const { service, calls, home, path } = yield* fixture("ok", {
+      localBins: ["traka", "herdr-trace", "harness-trace"],
+    });
+    expect((yield* service.getSummary({ days: 7 })).available).toBe(true);
+    expect(calls[0]?.command).toBe(path.join(home, ".local", "bin", "traka"));
+  }),
+);
+
+it.effect("prefers traka on PATH over legacy herdr-trace and harness-trace in ~/.local/bin", () =>
+  Effect.gen(function* () {
+    const { service, calls, home, path } = yield* fixture("ok", {
+      localBins: ["herdr-trace", "harness-trace"],
+      pathBins: ["traka"],
+    });
+    expect((yield* service.getSummary({ days: 7 })).available).toBe(true);
+    expect(calls[0]?.command).toBe(path.join(home, "extra-bin", "traka"));
+  }),
+);
+
+it.effect("falls back to herdr-trace before harness-trace when traka is absent", () =>
+  Effect.gen(function* () {
+    const { service, calls, home, path } = yield* fixture("ok", {
+      localBins: ["herdr-trace", "harness-trace"],
+    });
+    expect((yield* service.getSummary({ days: 7 })).available).toBe(true);
+    expect(calls[0]?.command).toBe(path.join(home, ".local", "bin", "herdr-trace"));
+  }),
 );

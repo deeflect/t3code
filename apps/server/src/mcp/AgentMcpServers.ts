@@ -261,6 +261,7 @@ const enabledInstances = (
   );
 
 const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
+  fs: FileSystem.FileSystem,
   providerInstances: ProviderInstanceConfigMap,
 ) {
   const path = yield* Path.Path;
@@ -312,6 +313,12 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       (instance) => variable(instance, "COPILOT_HOME") || copilotHome,
     ),
   ].map((folder) => path.join(folder, "mcp-config.json"));
+  const antigravityLiveConfig = path.join(home, ".gemini", "config", "mcp_config.json");
+  const antigravityPath = (yield* fs
+    .exists(antigravityLiveConfig)
+    .pipe(Effect.orElseSucceed(() => false)))
+    ? antigravityLiveConfig
+    : path.join(home, ".gemini", "antigravity", "mcp_config.json");
   const unique = (files: Array<string>) => [...new Set(files)];
   return [
     ...unique(claudeFiles).map((file) => ({
@@ -348,7 +355,7 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     {
       agent: "Antigravity",
       driver: ProviderDriverKind.make("antigravity"),
-      path: path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      path: antigravityPath,
       parse: parseMcpServersJson,
     },
     {
@@ -424,7 +431,7 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
       dropped: Array<string>;
     }
   >();
-  for (const config of yield* configFiles(providerInstances)) {
+  for (const config of yield* configFiles(fs, providerInstances)) {
     const text = yield* fs.readFileString(config.path).pipe(Effect.option);
     if (Option.isNone(text)) continue;
     // A file the agent itself couldn't read either names nothing worth offering.

@@ -25,24 +25,43 @@ interface HerdtrudeClaudeLimits {
   readonly window_observed: Readonly<Record<string, number>>;
 }
 
+function agentStackStateDir(): string {
+  const override = process.env.AGENT_STACK_STATE_DIR?.trim();
+  if (override) return override;
+  const xdgStateHome = process.env.XDG_STATE_HOME?.trim();
+  if (xdgStateHome) return NodePath.join(xdgStateHome, "agent-stack");
+  return NodePath.join(NodeOS.homedir(), ".local", "state", "agent-stack");
+}
+
 function defaultTelemetryLogPath(): string | null {
   const override = process.env.T3CODE_LOCAL_TELEMETRY_LOG?.trim();
   if (override) return override;
   if (process.env.VITEST || process.env.NODE_ENV === "test") return null;
-  return NodePath.join(NodeOS.homedir(), ".local", "share", "harness-trace", "t3-events.ndjson");
+  const agentStackDir = agentStackStateDir();
+  if (NodeFS.existsSync(agentStackDir)) {
+    return NodePath.join(agentStackDir, "events.ndjson");
+  }
+  const shareDir = NodePath.join(NodeOS.homedir(), ".local", "share");
+  const trakaDir = NodePath.join(shareDir, "traka");
+  if (NodeFS.existsSync(trakaDir)) {
+    return NodePath.join(trakaDir, "t3-events.ndjson");
+  }
+  const legacyDir = NodePath.join(shareDir, "harness-trace");
+  if (NodeFS.existsSync(legacyDir)) {
+    return NodePath.join(legacyDir, "t3-events.ndjson");
+  }
+  return null;
 }
 
-function defaultClaudeLimitsPath(): string | null {
-  const override = process.env.HERTHRUDA_CLAUDE_LIMITS_PATH?.trim();
-  if (override) return override;
+function defaultClaudeLimitsTarget(): { readonly path: string; readonly explicit: boolean } | null {
+  const override =
+    process.env.AGENT_STACK_CLAUDE_LIMITS_PATH?.trim() ||
+    process.env.HERTHRUDA_CLAUDE_LIMITS_PATH?.trim();
+  if (override) return { path: override, explicit: true };
   if (process.env.VITEST || process.env.NODE_ENV === "test") return null;
-  return NodePath.join(
-    NodeOS.homedir(),
-    "Library",
-    "Application Support",
-    "Herthruda",
-    "claude-limits.json",
-  );
+  const agentStackDir = agentStackStateDir();
+  if (!NodeFS.existsSync(agentStackDir)) return null;
+  return { path: NodePath.join(agentStackDir, "claude-limits.json"), explicit: false };
 }
 
 /** Local-only append of T3 orchestration/turn metadata beside herdr-trace's DB; never touches the network. */
@@ -181,7 +200,8 @@ export function appendLocalUsageLimitsTrace(
     }));
   if (windows.length === 0) return Promise.resolve();
   // Codex emits identical rate-limit windows on every turn with a fresh checkedAt; dedupe unchanged bursts.
-  const target = filePath === undefined ? (defaultTelemetryLogPath() ?? "") : (filePath ?? "");
+  const target = filePath === undefined ? defaultTelemetryLogPath() : filePath;
+  if (!target) return Promise.resolve();
   const dedupeKey = `${target}\0${driver}\0${instanceId}`;
   const fingerprint = JSON.stringify(windows);
   const parsedCheckedAt = Date.parse(usageLimits.checkedAt);
@@ -206,7 +226,7 @@ export function appendLocalUsageLimitsTrace(
       checkedAt: usageLimits.checkedAt,
       windows,
     },
-    filePath,
+    target,
   );
 }
 
@@ -231,17 +251,32 @@ function toHerdtrudeWindow(window: ServerProviderUsageWindow): HerdtrudeWindow |
 }
 
 /**
- * Mirrors T3's live Claude SDK usage limits into Herdtrude's `claude-limits.json` so
- * `herdtrude quota`, `quotacheck.py`, and `herdr-trace` stay current without terminal statusline.
+ * Mirrors T3's live Claude SDK usage limits into the shared `agent-stack` `claude-limits.json`
+ * so local quota tools and `traka` stay current without terminal statusline.
  */
 export async function mirrorClaudeUsageLimits(
   windows: ReadonlyArray<ServerProviderUsageWindow>,
   checkedAtIso?: string,
-  filePath = defaultClaudeLimitsPath(),
+  filePath?: string | null,
 ): Promise<boolean> {
-  if (!filePath || windows.length === 0) return false;
-  const dir = NodePath.dirname(filePath);
-  if (!NodeFS.existsSync(dir)) return false;
+  if (windows.length === 0) return false;
+  const target =
+    filePath === undefined
+      ? defaultClaudeLimitsTarget()
+      : filePath
+        ? { path: filePath, explicit: false }
+        : null;
+  if (!target) return false;
+  const dir = NodePath.dirname(target.path);
+  if (target.explicit) {
+    try {
+      await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+    } catch {
+      return false;
+    }
+  } else if (!NodeFS.existsSync(dir)) {
+    return false;
+  }
 
   const incoming = windows
     .map(toHerdtrudeWindow)
@@ -254,7 +289,7 @@ export async function mirrorClaudeUsageLimits(
 
   let existing: Partial<HerdtrudeClaudeLimits> = {};
   try {
-    const raw = await NodeFSP.readFile(filePath, "utf8");
+    const raw = await NodeFSP.readFile(target.path, "utf8");
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
       existing = parsed as Partial<HerdtrudeClaudeLimits>;
@@ -281,13 +316,13 @@ export async function mirrorClaudeUsageLimits(
     window_observed: observed,
   };
 
-  const tmpPath = `${filePath}.t3-${process.pid}-${nowMs}.tmp`;
+  const tmpPath = `${target.path}.t3-${process.pid}-${nowMs}.tmp`;
   try {
     await NodeFSP.writeFile(tmpPath, `${JSON.stringify(payload)}\n`, {
       encoding: "utf8",
       mode: 0o600,
     });
-    await NodeFSP.rename(tmpPath, filePath);
+    await NodeFSP.rename(tmpPath, target.path);
     return true;
   } catch {
     await NodeFSP.rm(tmpPath, { force: true }).catch(() => {});
