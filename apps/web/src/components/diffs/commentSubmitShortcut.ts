@@ -1,5 +1,6 @@
 interface CommentSubmitShortcutEvent {
   readonly key: string;
+  readonly repeat?: boolean;
   readonly metaKey: boolean;
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
@@ -14,6 +15,7 @@ export function isCommentSubmitShortcut(
 ): boolean {
   return (
     !pending &&
+    !event.repeat &&
     (event.metaKey || event.ctrlKey) &&
     !event.shiftKey &&
     !event.altKey &&
