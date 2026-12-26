@@ -149,6 +149,7 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
@@ -2986,15 +2987,17 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const wakeup = yield* Queue.dropping<void>(1);
+              const wakeup = yield* Queue.dropping<void, Cause.Done>(1);
               const pending = new Map<
                 ServerLifecycleStreamEvent["type"],
                 ServerLifecycleStreamEvent
               >();
-              let highWaterSequence = 0;
+              let snapshotSequence = 0;
+              const deliveredSequenceByType = new Map<ServerLifecycleStreamEvent["type"], number>();
               yield* Effect.addFinalizer(() =>
                 Effect.sync(() => {
                   pending.clear();
+                  deliveredSequenceByType.clear();
                   Queue.shutdownUnsafe(wakeup);
                 }),
               );
@@ -3002,7 +3005,10 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 lifecycleEvents.stream.pipe(
                   Stream.runForEach((event) =>
                     Effect.sync(() => {
-                      if (event.sequence <= highWaterSequence) {
+                      if (
+                        event.sequence <= snapshotSequence ||
+                        (deliveredSequenceByType.get(event.type) ?? 0) >= event.sequence
+                      ) {
                         return;
                       }
                       const previous = pending.get(event.type);
@@ -3013,19 +3019,30 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                       Queue.offerUnsafe(wakeup, undefined);
                     }),
                   ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      Queue.endUnsafe(wakeup);
+                    }),
+                  ),
                 ),
                 { startImmediately: true },
               );
               const snapshot = yield* lifecycleEvents.snapshot;
-              highWaterSequence = Math.max(highWaterSequence, snapshot.sequence);
-              for (const [type, event] of pending) {
-                if (event.sequence <= highWaterSequence) {
-                  pending.delete(type);
-                }
-              }
+              snapshotSequence = snapshot.sequence;
               const snapshotEvents = Array.from(snapshot.events).toSorted(
                 (left, right) => left.sequence - right.sequence,
               );
+              for (const event of snapshotEvents) {
+                deliveredSequenceByType.set(event.type, event.sequence);
+              }
+              for (const [type, event] of pending) {
+                if (
+                  event.sequence <= snapshotSequence ||
+                  (deliveredSequenceByType.get(type) ?? 0) >= event.sequence
+                ) {
+                  pending.delete(type);
+                }
+              }
               const liveEvents = Stream.fromQueue(wakeup).pipe(
                 Stream.map(() => {
                   if (pending.size === 0) {
@@ -3035,7 +3052,9 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                     (left, right) => left.sequence - right.sequence,
                   );
                   pending.clear();
-                  highWaterSequence = batch[batch.length - 1]!.sequence;
+                  for (const event of batch) {
+                    deliveredSequenceByType.set(event.type, event.sequence);
+                  }
                   return batch;
                 }),
                 Stream.flatMap(Stream.fromIterable),
@@ -3083,9 +3102,10 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
         [WS_METHODS.subscribeAuthAccess]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const wakeup = yield* Queue.dropping<void>(1);
+              const wakeup = yield* Queue.dropping<void, Cause.Done>(1);
               const pendingChanges: Array<AuthAccessIncrementalChange> = [];
               let resyncNeeded = false;
+              let remainingSources = 2;
               yield* Effect.addFinalizer(() =>
                 Effect.sync(() => {
                   pendingChanges.length = 0;
@@ -3093,6 +3113,11 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
                   Queue.shutdownUnsafe(wakeup);
                 }),
               );
+              const onSourceEnd = Effect.sync(() => {
+                if (--remainingSources === 0) {
+                  Queue.endUnsafe(wakeup);
+                }
+              });
               const enqueueChange = (
                 change:
                   | PairingGrantStore.BootstrapCredentialChange
@@ -3115,12 +3140,17 @@ export const layerAuthAccessWsRpc = (currentSessionId: AuthSessionId) =>
                 });
               // Each store subscribes only when consumed, so start both before the snapshot read.
               yield* Effect.forkScoped(
-                Stream.runForEach(bootstrapCredentials.streamChanges, enqueueChange),
+                Stream.runForEach(bootstrapCredentials.streamChanges, enqueueChange).pipe(
+                  Effect.ensuring(onSourceEnd),
+                ),
                 { startImmediately: true },
               );
-              yield* Effect.forkScoped(Stream.runForEach(sessions.streamChanges, enqueueChange), {
-                startImmediately: true,
-              });
+              yield* Effect.forkScoped(
+                Stream.runForEach(sessions.streamChanges, enqueueChange).pipe(
+                  Effect.ensuring(onSourceEnd),
+                ),
+                { startImmediately: true },
+              );
               const initialSnapshot = yield* loadAuthAccessSnapshot();
               let nextRevision = 1;
 
