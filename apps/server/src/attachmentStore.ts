@@ -308,8 +308,12 @@ export function sweepStalePendingAttachments(input: {
       continue;
     }
     try {
+      const stat = NodeFS.lstatSync(resolved);
+      if (stat.isDirectory()) {
+        continue;
+      }
       const maxAgeMs = isPartial ? PARTIAL_UPLOAD_MAX_AGE_MS : PENDING_ATTACHMENT_MAX_AGE_MS;
-      if (input.nowMs - NodeFS.statSync(resolved).mtimeMs > maxAgeMs) {
+      if (input.nowMs - stat.mtimeMs > maxAgeMs) {
         NodeFS.unlinkSync(resolved);
         deleted += 1;
       }
