@@ -19,6 +19,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import * as BootService from "../cloud/bootService.ts";
 import { doctorCommand, runDoctor } from "./doctor.ts";
 import { DatabaseMaintenance } from "../persistence/DatabaseMaintenance.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
@@ -339,4 +340,140 @@ it.effect(
       assert.include(refused.message, "of free disk space in ");
       assert.deepEqual(calls, []);
     }).pipe(Effect.provide(layerHost)),
+);
+
+it.effect(
+  "doctor reports dbstat sizes, auto_vacuum and deleteOldToolCalls status, and --prune-steps compacts idle steps",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-prune-steps-" });
+      const stateDir = path.join(baseDir, "userdata");
+      const dbPath = path.join(stateDir, "statev2.sqlite");
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+      yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(dbPath)));
+      yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
+
+      const oldIso = "2020-01-01T00:00:00.000Z";
+      const bigOutput = JSON.stringify({
+        id: "tool-1",
+        threadId: "thread-idle",
+        type: "dynamic_tool",
+        status: "completed",
+        toolName: "run_command",
+        output: "y".repeat(524_288),
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, provider_instance_id,
+            runtime_mode, interaction_mode, created_at, updated_at, payload_json
+          ) VALUES (
+            'thread-idle', 'project-1', 'Idle thread', 'codex', 'codex',
+            'full-access', 'default', ${oldIso}, ${oldIso},
+            '{"lineage":{"rootThreadId":"thread-idle","parentThreadId":null,"relationshipToParent":null}}'
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, ordinal, type, status, inline_work_output, updated_at, payload_json
+          ) VALUES (
+            'tool-1', 'thread-idle', 1, 'dynamic_tool', 'completed', 0, ${oldIso}, ${bigOutput}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+          VALUES ('thread-idle', 'tool-1', 1)
+        `;
+        yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+        yield* sql`VACUUM`;
+        yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+      yield* fs.writeFileString(
+        path.join(stateDir, "settings.json"),
+        JSON.stringify({ deleteOldToolCalls: true }),
+      );
+
+      const envLayer = ConfigProvider.layer(
+        ConfigProvider.fromEnv({
+          env: {
+            T3CODE_PORT: "3773",
+            T3CODE_TRACE_FILE: path.join(baseDir, "trace", "trace.ndjson"),
+          },
+        }),
+      );
+
+      const beforeSize = Number((yield* fs.stat(dbPath)).size);
+      yield* Command.runWith(doctorCommand, { version: "0.0.0" })([
+        "--base-dir",
+        baseDir,
+        "--dry-run",
+      ]).pipe(Effect.provide(envLayer));
+
+      const dryRunOutput = (yield* TestConsole.logLines).join("\n");
+      assert.include(
+        dryRunOutput,
+        "Storage mode: auto_vacuum=incremental, deleteOldToolCalls=enabled.",
+      );
+      assert.include(dryRunOutput, "Largest tables/indexes:");
+      assert.include(dryRunOutput, "orchestration_v2_projection_turn_items (table):");
+      assert.include(dryRunOutput, "Nothing to repair.");
+
+      yield* Command.runWith(doctorCommand, { version: "0.0.0" })([
+        "--base-dir",
+        baseDir,
+        "--fix",
+        "--prune-steps",
+      ]).pipe(Effect.provide(envLayer));
+
+      const fixOutput = (yield* TestConsole.logLines).join("\n");
+      assert.include(fixOutput, "Removing old tool calls and step nodes");
+      assert.include(fixOutput, "1 idle step removed");
+      const afterSize = Number((yield* fs.stat(dbPath)).size);
+      assert.isBelow(afterSize, beforeSize - 256 * 1024);
+
+      const file = yield* fs.stat(dbPath);
+      yield* runDoctor(
+        { dbPath, serverRuntimeStatePath: path.join(stateDir, "server-runtime.json") },
+        { fix: false, dryRun: true, deleteOldToolCalls: false, interactive: false },
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            makeBootServiceLayer(stateDir, []),
+            Layer.succeed(DatabaseMaintenance, {
+              inspect: () =>
+                Effect.succeed({
+                  databaseBytes: 4096,
+                  reclaimableBytes: 0,
+                  file,
+                  autoVacuum: 0,
+                  legacyDatabaseBytes: null,
+                  legacyOnlyRecords: null,
+                  topStorageEntries: null,
+                }),
+              compact: () =>
+                Effect.succeed({
+                  beforeBytes: 4096,
+                  afterBytes: 4096,
+                  deletedEventCount: 0,
+                  deletedReceiptCount: 0,
+                }),
+              removeLegacyDatabase: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      const fallbackOutput = (yield* TestConsole.logLines).join("\n");
+      assert.include(
+        fallbackOutput,
+        "Storage mode: auto_vacuum=none, deleteOldToolCalls=disabled.",
+      );
+      assert.include(
+        fallbackOutput,
+        "Largest tables/indexes: unavailable (SQLite dbstat not supported).",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );

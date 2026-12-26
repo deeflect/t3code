@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
@@ -379,6 +380,178 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         assert.strictEqual(shortfall._tag, "DatabaseInsufficientSpaceError");
         assert.include(shortfall.message, yield* fs.realPath(data));
       }),
+    );
+
+    it.effect(
+      "reports largest tables and indexes via dbstat and falls back cleanly when unavailable",
+      () =>
+        Effect.gen(function* () {
+          const inMemoryEntries = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`CREATE TABLE large_items (id INTEGER PRIMARY KEY, key TEXT NOT NULL, payload TEXT NOT NULL)`;
+            yield* sql`CREATE INDEX large_items_key_idx ON large_items(key)`;
+            yield* sql`CREATE TABLE small_meta (id INTEGER PRIMARY KEY, label TEXT NOT NULL)`;
+            const bigPayload = "x".repeat(32_768);
+            for (let i = 0; i < 8; i++) {
+              yield* sql`INSERT INTO large_items (key, payload) VALUES (${`key-${i}-${"k".repeat(512)}`}, ${bigPayload})`;
+            }
+            yield* sql`INSERT INTO small_meta (label) VALUES ('tiny')`;
+            const entries = yield* DatabaseMaintenance.readTopStorageEntries;
+            const brokenSql = Object.assign(
+              () => Effect.die(new Error("no such table: dbstat")),
+              sql,
+            ) as unknown as SqlClient.SqlClient;
+            const unavailable = yield* DatabaseMaintenance.readTopStorageEntries.pipe(
+              Effect.provideService(SqlClient.SqlClient, brokenSql),
+            );
+            assert.isNull(unavailable);
+            return entries;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })));
+
+          assert.isNotNull(inMemoryEntries);
+          const byName = new Map((inMemoryEntries ?? []).map((entry) => [entry.name, entry]));
+          const largeTable = byName.get("large_items");
+          const largeIndex = byName.get("large_items_key_idx");
+          const smallTable = byName.get("small_meta");
+          assert.isDefined(largeTable);
+          assert.isDefined(largeIndex);
+          assert.isDefined(smallTable);
+          assert.equal(largeTable?.kind, "table");
+          assert.equal(largeIndex?.kind, "index");
+          assert.equal(smallTable?.kind, "table");
+          assert.isAbove(largeTable?.bytes ?? 0, smallTable?.bytes ?? 0);
+
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dbstat-" });
+          const dbPath = path.join(directory, "statev2.sqlite");
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`CREATE TABLE tool_payloads (id INTEGER PRIMARY KEY, body TEXT NOT NULL)`;
+            yield* sql`INSERT INTO tool_payloads (body) VALUES (${"p".repeat(65_536)})`;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+          const inspected = yield* maintenance.inspect(dbPath);
+          assert.equal(inspected.topStorageEntries?.[0]?.name, "tool_payloads");
+          assert.equal(inspected.topStorageEntries?.[0]?.kind, "table");
+          assert.isAbove(inspected.topStorageEntries?.[0]?.bytes ?? 0, 32_768);
+        }),
+    );
+
+    it.effect(
+      "prunes idle thread steps and step nodes before VACUUM when pruneSteps is enabled",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-compact-steps-" });
+          const dbPath = path.join(baseDir, "userdata", "statev2.sqlite");
+          yield* Effect.void.pipe(Effect.provide(Sqlite.layerFromPath(dbPath)));
+          yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
+          const oldIso = "2020-01-01T00:00:00.000Z";
+          const largeToolJson = JSON.stringify({
+            id: "item-tool-1",
+            threadId: "thread-idle",
+            type: "dynamic_tool",
+            status: "completed",
+            toolName: "read_file",
+            output: "z".repeat(1_048_576),
+          });
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, provider_instance_id,
+              runtime_mode, interaction_mode, created_at, updated_at, payload_json
+            ) VALUES (
+              'thread-idle', 'project-1', 'Old thread', 'codex', 'codex',
+              'full-access', 'default', ${oldIso}, ${oldIso},
+              '{"lineage":{"rootThreadId":"thread-idle","parentThreadId":null,"relationshipToParent":null}}'
+            )
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, provider_instance_id,
+              status, requested_at, completed_at, payload_json
+            ) VALUES (
+              'run-1', 'thread-idle', 1, 'codex', 'codex',
+              'completed', ${oldIso}, ${oldIso}, '{}'
+            )
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_run_attempts (
+              attempt_id, thread_id, run_id, attempt_ordinal, root_node_id,
+              provider, provider_instance_id, provider_thread_id, status, payload_json
+            ) VALUES (
+              'attempt-1', 'thread-idle', 'run-1', 1, 'node-root',
+              'codex', 'codex', 'pt-1', 'completed', '{}'
+            )
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_nodes (
+              node_id, thread_id, run_id, parent_node_id, root_node_id,
+              kind, status, started_at, completed_at, payload_json
+            ) VALUES
+              ('node-tool-1', 'thread-idle', 'run-1', 'node-root', 'node-root', 'tool_call', 'completed', ${oldIso}, ${oldIso}, '{}'),
+              ('node-answer-1', 'thread-idle', 'run-1', 'node-root', 'node-root', 'assistant_message', 'completed', ${oldIso}, ${oldIso}, '{}')
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id, thread_id, run_id, node_id, ordinal,
+              type, status, inline_work_output, updated_at, payload_json
+            ) VALUES
+              ('item-tool-1', 'thread-idle', 'run-1', 'node-tool-1', 1, 'dynamic_tool', 'completed', 0, ${oldIso}, ${largeToolJson}),
+              ('item-answer-1', 'thread-idle', 'run-1', 'node-answer-1', 2, 'assistant_message', 'completed', 0, ${oldIso}, '{"text":"kept"}')
+          `;
+            yield* sql`
+            INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+            VALUES ('thread-idle', 'item-tool-1', 1), ('thread-idle', 'item-answer-1', 2)
+          `;
+            yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+            yield* sql`VACUUM`;
+            yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+          const target = yield* maintenance.inspect(dbPath);
+          assert.equal(target.autoVacuum, 2);
+          assert.equal(target.reclaimableBytes, 0);
+
+          const steps: Array<string> = [];
+          const result = yield* maintenance.compact(
+            dbPath,
+            target,
+            (step) => Effect.sync(() => void steps.push(step)),
+            { pruneSteps: true },
+          );
+          assert.deepEqual(steps, [
+            "prune-events",
+            "prune-steps",
+            "vacuum",
+            "rebuild-search",
+            "checkpoint",
+          ]);
+          assert.equal(result.deletedStepCount, 1);
+          assert.equal(result.deletedNodeCount, 1);
+          assert.isBelow(result.afterBytes, result.beforeBytes - 512 * 1024);
+
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            assert.deepEqual(
+              yield* sql<{ readonly id: string }>`
+              SELECT turn_item_id AS id FROM orchestration_v2_projection_turn_items
+            `,
+              [{ id: "item-answer-1" }],
+            );
+            assert.deepEqual(
+              yield* sql<{ readonly id: string }>`
+              SELECT node_id AS id FROM orchestration_v2_projection_nodes
+            `,
+              [],
+            );
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })));
+        }),
     );
   },
 );

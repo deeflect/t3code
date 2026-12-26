@@ -98,8 +98,12 @@ export const SidebarUsageWidget = memo(function SidebarUsageWidget() {
   const handleRefresh = () => {
     if (environmentId === null) return;
     setRefreshing(true);
-    void refreshUsageLimits(environmentId, () => refreshProviders({ environmentId, input: {} }))
-      .catch(() => {})
+    void refreshUsageLimits(environmentId, () =>
+      refreshProviders({ environmentId, input: { limitsOnly: true, fresh: true } }),
+    )
+      .catch((error) => {
+        console.warn("Failed to refresh usage limits", error);
+      })
       .finally(() => {
         setRefreshing(false);
         setNow(Date.now());

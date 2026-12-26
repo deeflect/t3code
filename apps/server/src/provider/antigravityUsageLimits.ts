@@ -204,6 +204,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         email: string | undefined;
       }
     | undefined;
+  let lastProbed:
+    | {
+        readonly token: string | undefined;
+        readonly fingerprint: string | undefined;
+      }
+    | undefined;
 
   // Older builds left a copy in the persistent usage home.
   const removeOldCopy = fs
@@ -224,6 +230,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     // through to the host Keychain or a terminal login.
     if (!token || (token === unified && !(yield* fs.exists(path.join(profile, token))))) {
       lastRead = undefined;
+      lastProbed = { token: undefined, fingerprint: undefined };
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
@@ -250,6 +257,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.chmod(copy, 0o600);
     if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
     const stored = yield* tokenIdentity(copy);
+    lastProbed = { token, fingerprint: stored.fingerprint };
     const env = antigravityUsageEnvironment(platform, input.environment, usageHome, caBundlePath);
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });
@@ -325,16 +333,31 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       Effect.scoped,
       Effect.retry({ times: 1, while: (error) => error === "credentialChanged" }),
       Effect.timeout(PROBE_TIMEOUT_MS),
-      Effect.catch(() =>
-        Effect.map(DateTime.now, (now) =>
-          makeUnavailableUsageLimits({
+      Effect.catch((error) =>
+        Effect.map(DateTime.now, (now) => ({
+          ...makeUnavailableUsageLimits({
             checkedAt: DateTime.formatIso(now),
             reason: "probeFailed",
             message: FAILED_MESSAGE,
           }),
-        ),
+          ...(error === "credentialChanged" ? { credentialChanged: true } : {}),
+        })),
       ),
     ),
+    credentialChanged: Effect.gen(function* () {
+      if (!lastProbed) return false;
+      if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business")
+        return false;
+      const token = yield* activeToken;
+      const resolved =
+        token && (token !== unified || (yield* fs.exists(path.join(profile, token))))
+          ? token
+          : undefined;
+      const fingerprint = resolved
+        ? (yield* tokenIdentity(path.join(profile, resolved))).fingerprint
+        : undefined;
+      return resolved !== lastProbed.token || fingerprint !== lastProbed.fingerprint;
+    }).pipe(Effect.orElseSucceed(() => false)),
     // A health check can detect a profile switch before the next quota read.
     accountEmail: Effect.gen(function* () {
       if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business")
@@ -347,6 +370,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }).pipe(Effect.orElseSucceed(() => undefined)),
     clear: Effect.gen(function* () {
       lastRead = undefined;
+      lastProbed = undefined;
       yield* removeOldCopy;
     }),
   };

@@ -1,5 +1,6 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -156,7 +157,22 @@ export const ReclaimOnExit = Context.Reference<Deferred.Deferred<ReclaimRequest>
   { defaultValue: () => null },
 );
 
-export type DatabaseCompactStep = "prune-events" | "vacuum" | "rebuild-search" | "checkpoint";
+export type DatabaseStorageEntry = {
+  readonly name: string;
+  readonly kind: "table" | "index";
+  readonly bytes: number;
+};
+
+export type DatabaseCompactStep =
+  | "prune-events"
+  | "prune-steps"
+  | "vacuum"
+  | "rebuild-search"
+  | "checkpoint";
+
+export type DatabaseCompactOptions = {
+  readonly pruneSteps?: boolean;
+};
 
 export class DatabaseMaintenance extends Context.Service<
   DatabaseMaintenance,
@@ -168,6 +184,8 @@ export class DatabaseMaintenance extends Context.Service<
         /** Size of the database from before 0.1.0 still kept beside it, or null. */
         readonly legacyDatabaseBytes: number | null;
         readonly legacyOnlyRecords: LegacyOnlyRecords | null;
+        /** Largest user tables and indexes by byte size via `dbstat`, or null when `dbstat` is unavailable. */
+        readonly topStorageEntries?: ReadonlyArray<DatabaseStorageEntry> | null;
       },
       DatabaseMissingError | DatabaseInspectError
     >;
@@ -179,12 +197,16 @@ export class DatabaseMaintenance extends Context.Service<
       databasePath: string,
       target: RepairTarget | ReclaimRequest,
       onStep?: (step: DatabaseCompactStep) => Effect.Effect<void>,
+      options?: DatabaseCompactOptions,
     ) => Effect.Effect<
       {
         readonly beforeBytes: number;
         readonly afterBytes: number;
         readonly deletedEventCount: number;
         readonly deletedReceiptCount: number;
+        readonly deletedStepCount?: number;
+        readonly expiredOutputCount?: number;
+        readonly deletedNodeCount?: number;
       },
       | DatabaseMissingError
       | DatabaseInUseError
@@ -235,6 +257,67 @@ export const readStorage = Effect.gen(function* () {
     autoVacuum: mode[0].auto_vacuum,
   };
 });
+
+const TOP_STORAGE_ENTRIES_LIMIT = 10;
+
+export const readTopStorageEntries: Effect.Effect<
+  ReadonlyArray<DatabaseStorageEntry> | null,
+  never,
+  SqlClient.SqlClient
+> = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  type Row = {
+    readonly name: string;
+    readonly kind: "table" | "index";
+    readonly bytes: number;
+  };
+  const rows = yield* sql<Row>`
+    SELECT
+      stat.name AS name,
+      CASE
+        WHEN schema.type = 'index' OR stat.name LIKE 'sqlite_autoindex_%' THEN 'index'
+        ELSE 'table'
+      END AS kind,
+      SUM(stat.pgsize) AS bytes
+    FROM dbstat('main', 1) AS stat
+    LEFT JOIN sqlite_schema AS schema ON schema.name = stat.name
+    WHERE stat.name NOT IN ('sqlite_schema', 'sqlite_master')
+    GROUP BY stat.name
+    HAVING SUM(stat.pgsize) > 0
+    ORDER BY bytes DESC, stat.name ASC
+    LIMIT ${TOP_STORAGE_ENTRIES_LIMIT}
+  `.pipe(
+    Effect.catch(
+      () => sql<Row>`
+        SELECT
+          stat.name AS name,
+          CASE
+            WHEN schema.type = 'index' OR stat.name LIKE 'sqlite_autoindex_%' THEN 'index'
+            ELSE 'table'
+          END AS kind,
+          SUM(stat.pgsize) AS bytes
+        FROM dbstat AS stat
+        LEFT JOIN sqlite_schema AS schema ON schema.name = stat.name
+        WHERE stat.name NOT IN ('sqlite_schema', 'sqlite_master')
+        GROUP BY stat.name
+        HAVING SUM(stat.pgsize) > 0
+        ORDER BY bytes DESC, stat.name ASC
+        LIMIT ${TOP_STORAGE_ENTRIES_LIMIT}
+      `,
+    ),
+  );
+  return rows.map((row): DatabaseStorageEntry => ({
+    name: row.name,
+    kind: row.kind === "index" ? "index" : "table",
+    bytes: Number(row.bytes),
+  }));
+}).pipe(
+  Effect.orElseSucceed((): ReadonlyArray<DatabaseStorageEntry> | null => null),
+  Effect.catchCauseIf(
+    (cause) => !Cause.hasInterruptsOnly(cause),
+    (): Effect.Effect<ReadonlyArray<DatabaseStorageEntry> | null> => Effect.succeed(null),
+  ),
+);
 
 const lockError =
   (path: string) =>
@@ -327,9 +410,10 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("DatabaseMaintenance.inspect")(
     function* (databasePath: string) {
       const { resolved, file } = yield* locate(databasePath);
-      const storage = yield* readStorage.pipe(
-        Effect.provide(NodeSqliteClient.layer({ filename: resolved, readonly: true })),
-      );
+      const { storage, topStorageEntries } = yield* Effect.all({
+        storage: readStorage,
+        topStorageEntries: readTopStorageEntries,
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: resolved, readonly: true })));
       const legacy = legacyPath(databasePath);
       const legacyDatabaseBytes = (yield* fs.exists(legacy))
         ? Number((yield* fs.stat(legacy)).size)
@@ -341,7 +425,7 @@ const make = Effect.gen(function* () {
               Effect.provide(NodeSqliteClient.layer({ filename: legacy, readonly: true })),
               Effect.orElseSucceed(() => null),
             );
-      return { ...storage, file, legacyDatabaseBytes, legacyOnlyRecords };
+      return { ...storage, file, legacyDatabaseBytes, legacyOnlyRecords, topStorageEntries };
     },
     (effect, databasePath) =>
       effect.pipe(
@@ -356,6 +440,7 @@ const make = Effect.gen(function* () {
       databasePath: string,
       target: RepairTarget | ReclaimRequest,
       onStep: (step: DatabaseCompactStep) => Effect.Effect<void> = () => Effect.void,
+      options?: DatabaseCompactOptions,
     ) {
       const { resolved, file } = yield* locate(databasePath);
       if (!sameDatabase(target.file, file)) {
@@ -387,6 +472,10 @@ const make = Effect.gen(function* () {
           yield* applyOfflinePragmas(sql);
           yield* onStep("prune-events");
           const summary = yield* maintenance.pruneEventStore(Effect.void, { offline: true });
+          const prunedSteps =
+            options?.pruneSteps === true
+              ? yield* onStep("prune-steps").pipe(Effect.andThen(maintenance.pruneSteps()))
+              : { deletedStepCount: 0, expiredOutputCount: 0, deletedNodeCount: 0 };
           yield* onStep("vacuum");
           // VACUUM is required to enable incremental auto_vacuum on existing databases.
           yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
@@ -399,7 +488,7 @@ const make = Effect.gen(function* () {
           }
           yield* onStep("checkpoint");
           yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
-          return summary;
+          return { ...summary, ...prunedSteps };
         });
         // A stop can cancel the checks. Once shutdown starts writing, finish through search and checkpoint.
         return yield* onExit ? Effect.uninterruptible(rewrite) : rewrite;
@@ -418,6 +507,9 @@ const make = Effect.gen(function* () {
         afterBytes,
         deletedEventCount: result.deletedEventCount,
         deletedReceiptCount: result.deletedReceiptCount,
+        deletedStepCount: result.deletedStepCount,
+        expiredOutputCount: result.expiredOutputCount,
+        deletedNodeCount: result.deletedNodeCount,
       };
     },
     (effect, databasePath) =>

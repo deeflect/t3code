@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Fiber from "effect/Fiber";
 import * as FiberHandle from "effect/FiberHandle";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -61,7 +62,9 @@ const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
 // Each read launches agy, which unpacks about 1 GB, so minute-long health checks read less often.
-const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
+// Leave slack under the 5-minute health tick so minor timing drift does not skip every other cycle.
+const USAGE_REFRESH_INTERVAL_MS = 4 * 60_000;
+const USAGE_REFRESH_WAIT_TIMEOUT_MS = 35_000;
 // Never relabel existing windows when the profile gains or loses an address.
 const isOtherAccount = (draft: ServerProviderDraft, email: string | undefined) =>
   draft.auth.email?.toLowerCase() !== email?.toLowerCase() &&
@@ -245,6 +248,8 @@ export class AntigravityProbeIncompatibility extends Schema.TaggedError<Antigrav
 type AntigravityUsageResult = ServerProviderUsageLimits & {
   /** Present on successful quota reads, even when agy could not identify the account. */
   readonly cliEmail?: string | undefined;
+  /** Present when the active OAuth token rotated during the probe. */
+  readonly credentialChanged?: boolean | undefined;
 };
 
 interface AntigravityProviderOptions {
@@ -261,6 +266,8 @@ interface AntigravityProviderOptions {
   readonly clearUsage?: Effect.Effect<void>;
   /** The signed-in Google account's email, read only with usage access. */
   readonly readAccountEmail?: Effect.Effect<string | undefined>;
+  /** Whether the signed-in credential on disk rotated since the last `probeUsage`, read only with usage access. */
+  readonly credentialChanged?: Effect.Effect<boolean>;
   readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
   /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
   readonly snapshotInputChanges?: Stream.Stream<unknown>;
@@ -386,61 +393,108 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       allowed && options.readAccountEmail ? options.readAccountEmail : Effect.undefined,
     ),
   );
+  const credentialChanged = usageAccess.pipe(
+    Effect.flatMap((allowed) =>
+      allowed && options.credentialChanged ? options.credentialChanged : Effect.succeed(false),
+    ),
+  );
   let lastUsageReadAt: number | undefined;
   // Session starts whose account change has not yet published its cleared limits. A read that
   // fails before then would keep the previous account's windows, so reads wait for it.
   let pendingAccountClears = 0;
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
+  const awaitUsageRead = (fiber: Fiber.Fiber<unknown, unknown>) =>
+    Fiber.await(fiber).pipe(
+      Effect.timeoutOption(USAGE_REFRESH_WAIT_TIMEOUT_MS),
+      Effect.andThen(Effect.flatMap(usageAccess, (allowed) => (allowed ? Effect.void : denyUsage))),
+    );
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (
+    throttled = false,
+    wait = false,
+  ) {
     if (!options.probeUsage) return;
     if (!(yield* usageAccess)) return yield* denyUsage;
     if (pendingAccountClears > 0) return;
+    const running = yield* FiberHandle.get(usageRead);
+    if (Option.isSome(running)) {
+      if (wait) yield* awaitUsageRead(running.value);
+      return;
+    }
     const now = yield* Clock.currentTimeMillis;
     if (
       throttled &&
       lastUsageReadAt !== undefined &&
       now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
     ) {
-      return;
+      if (!(yield* credentialChanged)) return;
+      lastUsageReadAt = undefined;
     }
     lastUsageReadAt = now;
-    yield* FiberHandle.run(
+    let retainThrottle = false;
+    const started = yield* FiberHandle.run(
       usageRead,
       withUsageAccess(usageAccess, options.probeUsage).pipe(
         Effect.flatMap((result: AntigravityUsageResult) =>
-          SubscriptionRef.update(metadata, (state) => {
-            const { cliEmail, ...probed } = result;
-            const { draft } = state;
-            const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
-            return {
-              ...state,
-              // An older health check or session must not relabel these windows.
-              authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
-              draft: {
-                ...draft,
-                auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
-                usageLimits: cliRead
-                  ? probed
-                  : resolveUsageLimitsAfterProbe({
-                      published: draft.usageLimits,
-                      probed,
-                    }),
-              },
-            };
+          Effect.gen(function* () {
+            if (!(yield* usageAccess) || result.needsUsageAccess) {
+              return yield* denyUsage;
+            }
+            const { cliEmail, credentialChanged: rotated, ...probed } = result;
+            if (probed.unavailable?.reason !== "probeFailed" && !rotated) {
+              retainThrottle = true;
+            } else if (lastUsageReadAt === now) {
+              lastUsageReadAt = undefined;
+            }
+            const applied = yield* SubscriptionRef.modify(metadata, (state) => {
+              if (pendingAccountClears > 0) return [false, state] as const;
+              const { draft } = state;
+              const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
+              return [
+                true,
+                {
+                  ...state,
+                  // An older health check or session must not relabel these windows.
+                  authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
+                  draft: {
+                    ...draft,
+                    auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
+                    usageLimits: cliRead
+                      ? probed
+                      : resolveUsageLimitsAfterProbe({
+                          published: draft.usageLimits,
+                          probed,
+                        }),
+                  },
+                },
+              ] as const;
+            });
+            if (!applied) {
+              retainThrottle = false;
+              return;
+            }
+            // Enrichment cannot change published limits; a health check publishes them.
+            yield* Deferred.await(republish).pipe(
+              Effect.flatten,
+              Effect.provideService(PublishingUsage, true),
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope),
+            );
           }),
         ),
-        // Enrichment cannot change published limits; a health check publishes them.
-        Effect.andThen(
-          Deferred.await(republish).pipe(
-            Effect.flatten,
-            Effect.provideService(PublishingUsage, true),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (!retainThrottle && lastUsageReadAt === now) {
+              lastUsageReadAt = undefined;
+            }
+          }),
         ),
       ),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
       { onlyIfMissing: true, startImmediately: false },
     );
+    if (wait) {
+      const active = Option.getOrElse(yield* FiberHandle.get(usageRead), () => started);
+      yield* awaitUsageRead(active);
+    }
   });
   const resetUsage = Effect.gen(function* () {
     lastUsageReadAt = undefined;
@@ -861,7 +915,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         if (!fresh) return yield* managed.refreshUsage?.() ?? Effect.void;
         // The managed refresh skips unsupported or missing limits, including after CLI logout.
         const { draft } = yield* SubscriptionRef.get(metadata);
-        if (draft.installed && draft.auth.status !== "unauthenticated") yield* refreshUsage();
+        if (draft.installed && draft.auth.status !== "unauthenticated") {
+          yield* refreshUsage(false, true);
+        }
       }),
     } satisfies ManagedServerProvider,
     onSessionStarted,

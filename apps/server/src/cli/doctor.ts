@@ -15,7 +15,7 @@ import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { readServerSettingsFileReport } from "../serverSettings.ts";
+import { readServerSettingsFileReport, readServerSettingsFromDisk } from "../serverSettings.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import * as CliService from "./service.ts";
 
@@ -28,10 +28,20 @@ const formatElapsed = (nanos: bigint) => {
 
 const COMPACT_STEP_LABELS: Record<DatabaseMaintenance.DatabaseCompactStep, string> = {
   "prune-events": "Removing superseded events",
+  "prune-steps": "Removing old tool calls and step nodes",
   vacuum: "Rewriting the database file",
   "rebuild-search": "Rebuilding the search index",
   checkpoint: "Flushing the write-ahead log",
 };
+
+const formatAutoVacuumMode = (autoVacuum: number) =>
+  autoVacuum === 2
+    ? "incremental"
+    : autoVacuum === 1
+      ? "full"
+      : autoVacuum === 0
+        ? "none"
+        : `unknown (${autoVacuum})`;
 
 // Holding the server lock refuses a server launched mid-repair, such as one started over SSH.
 // Lock only: acquireServerOwnership would also refuse the older service doctor just stopped.
@@ -95,15 +105,39 @@ const reportSettingsFile = Effect.fn("runDoctor.reportSettingsFile")(function* (
 
 export const runDoctor = Effect.fn("runDoctor")(function* (
   paths: { readonly dbPath: string; readonly serverRuntimeStatePath: string },
-  options: { readonly fix: boolean; readonly dryRun: boolean; readonly interactive?: boolean },
+  options: {
+    readonly fix: boolean;
+    readonly dryRun: boolean;
+    readonly pruneSteps?: boolean;
+    readonly deleteOldToolCalls?: boolean;
+    readonly interactive?: boolean;
+  },
 ) {
   const databasePath = paths.dbPath;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
   const status = yield* maintenance.inspect(databasePath);
   const incrementalVacuumEnabled = status.autoVacuum === 2;
+  const pruneSteps = options.pruneSteps === true;
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
   );
+  yield* Console.log(
+    `  Storage mode: auto_vacuum=${formatAutoVacuumMode(status.autoVacuum)}, deleteOldToolCalls=${
+      options.deleteOldToolCalls === undefined
+        ? "unknown"
+        : options.deleteOldToolCalls
+          ? "enabled"
+          : "disabled"
+    }.`,
+  );
+  if (status.topStorageEntries === null) {
+    yield* Console.log("  Largest tables/indexes: unavailable (SQLite dbstat not supported).");
+  } else if (status.topStorageEntries && status.topStorageEntries.length > 0) {
+    yield* Console.log("  Largest tables/indexes:");
+    for (const entry of status.topStorageEntries) {
+      yield* Console.log(`    ${entry.name} (${entry.kind}): ${formatBytes(entry.bytes)}`);
+    }
+  }
   const legacyRecords = status.legacyOnlyRecords;
   if (status.legacyDatabaseBytes !== null) {
     yield* Console.log(
@@ -120,18 +154,23 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     }
   }
   const repairs = [
-    ...(incrementalVacuumEnabled && status.reclaimableBytes === 0
+    ...(incrementalVacuumEnabled && status.reclaimableBytes === 0 && !pruneSteps
       ? []
       : [
           {
             id: "database" as const,
             title: "Reclaim database space",
             description: `${
-              incrementalVacuumEnabled
-                ? "Returns unused space to disk."
-                : "Returns unused space to disk and turns on automatic shrinking."
+              pruneSteps
+                ? incrementalVacuumEnabled
+                  ? "Prunes old tool calls and step nodes, then returns unused space to disk."
+                  : "Prunes old tool calls and step nodes, returns unused space to disk, and turns on automatic shrinking."
+                : incrementalVacuumEnabled
+                  ? "Returns unused space to disk."
+                  : "Returns unused space to disk and turns on automatic shrinking."
             }\n  Rewrites the whole ${formatBytes(status.databaseBytes)} database, which can take more than an hour on a large database or slow disk.\n  Pauses the background service, if installed, while it runs and may need temporary disk space.`,
             recommended:
+              pruneSteps ||
               !incrementalVacuumEnabled ||
               status.reclaimableBytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES,
           },
@@ -209,14 +248,25 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     yield* service
       .withStopped(
         lockServerHome(paths).pipe(
-          Effect.andThen(maintenance.compact(databasePath, status, reportStep)),
+          Effect.andThen(
+            pruneSteps
+              ? maintenance.compact(databasePath, status, reportStep, { pruneSteps: true })
+              : maintenance.compact(databasePath, status, reportStep),
+          ),
           Effect.tap((result) =>
             Clock.monotonicTimeNanos.pipe(
-              Effect.flatMap((now) =>
-                Console.log(
-                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded ${result.deletedEventCount === 1 ? "event" : "events"} removed.`,
-                ),
-              ),
+              Effect.flatMap((now) => {
+                const deletedSteps = result.deletedStepCount ?? 0;
+                const expiredOutputs = result.expiredOutputCount ?? 0;
+                const deletedNodes = result.deletedNodeCount ?? 0;
+                const stepSummary =
+                  pruneSteps || deletedSteps > 0 || expiredOutputs > 0 || deletedNodes > 0
+                    ? `, ${deletedSteps} idle ${deletedSteps === 1 ? "step" : "steps"} removed, ${expiredOutputs} compacted ${expiredOutputs === 1 ? "output" : "outputs"} expired, ${deletedNodes} step ${deletedNodes === 1 ? "node" : "nodes"} removed`
+                    : "";
+                return Console.log(
+                  `Done in ${formatElapsed(now - startedAt)}: ${formatBytes(result.beforeBytes)} -> ${formatBytes(result.afterBytes)}, ${result.deletedEventCount} superseded ${result.deletedEventCount === 1 ? "event" : "events"} removed${stepSummary}.`,
+                );
+              }),
             ),
           ),
           Effect.scoped,
@@ -241,6 +291,12 @@ export const doctorCommand = Command.make("doctor", {
     Flag.withDescription("Show the repairs without changing anything, even with --fix."),
     Flag.withDefault(false),
   ),
+  pruneSteps: Flag.Boolean("prune-steps").pipe(
+    Flag.withDescription(
+      "Prune old tool calls, compacted outputs, and finished step nodes before rewriting the database.",
+    ),
+    Flag.withDefault(false),
+  ),
 }).pipe(
   Command.withDescription(
     "Inspect this T3 Code data directory and repair it. Pauses and restarts the background service as needed.",
@@ -251,12 +307,19 @@ export const doctorCommand = Command.make("doctor", {
       const config = yield* resolveCliAuthConfig(flags, logLevel, {
         prepareDirectories: !flags.dryRun,
       });
-      yield* reportSettingsFile().pipe(
-        Effect.provide(ManagedPolicy.layer.pipe(Layer.provideMerge(ServerConfig.layer(config)))),
+      const settingsLayer = ManagedPolicy.layer.pipe(
+        Layer.provideMerge(ServerConfig.layer(config)),
       );
-      yield* runDoctor(config, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
-        Effect.provide(Layer.merge(DatabaseMaintenance.layer, CliService.layer(config))),
+      const { deleteOldToolCalls } = yield* reportSettingsFile().pipe(
+        Effect.andThen(readServerSettingsFromDisk),
+        Effect.provide(settingsLayer),
       );
+      yield* runDoctor(config, {
+        fix: flags.fix,
+        dryRun: flags.dryRun,
+        pruneSteps: flags.pruneSteps,
+        deleteOldToolCalls,
+      }).pipe(Effect.provide(Layer.merge(DatabaseMaintenance.layer, CliService.layer(config))));
     }),
   ),
 );

@@ -170,6 +170,49 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect(
+      "reports credentialChanged when the token file rotates and flags exhausted retries",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const usage = yield* probeWith({
+            script: `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          });
+          expect(yield* usage.credentialChanged).toBe(false);
+          yield* usage.probe;
+          expect(yield* usage.credentialChanged).toBe(false);
+
+          const tokenPath = path.join(
+            usage.profileDirectory,
+            "antigravity-acp",
+            "antigravity-oauth-token",
+          );
+          yield* fs.writeFileString(tokenPath, "rotated-token");
+          expect(yield* usage.credentialChanged).toBe(true);
+
+          yield* usage.probe;
+          expect(yield* usage.credentialChanged).toBe(false);
+          yield* usage.clear;
+          expect(yield* usage.credentialChanged).toBe(false);
+
+          const rotating = yield* probeWith({
+            script: [
+              'target="$(dirname "$0")/profile/antigravity-acp/antigravity-oauth-token"',
+              'printf "%s-next" "$(cat "$target")" > "$target"',
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          const exhausted = yield* rotating.probe;
+          expect(exhausted).toMatchObject({
+            windows: [],
+            unavailable: { reason: "probeFailed" },
+            credentialChanged: true,
+          });
+        }).pipe(Effect.scoped),
+    );
+
     it.effect("requires sign-in without probing the user's home when no profile token exists", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;

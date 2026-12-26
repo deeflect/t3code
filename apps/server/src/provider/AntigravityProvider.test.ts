@@ -150,8 +150,14 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   options: {
     readonly auth?: { readonly type: string; readonly label: string };
     readonly enabled?: boolean;
-    readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly probeUsage?: Effect.Effect<
+      ServerProviderUsageLimits & {
+        readonly cliEmail?: string | undefined;
+        readonly credentialChanged?: boolean | undefined;
+      }
+    >;
     readonly readAccountEmail?: Effect.Effect<string | undefined>;
+    readonly credentialChanged?: Effect.Effect<boolean>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
@@ -170,6 +176,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
       ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
+      ...(options.credentialChanged ? { credentialChanged: options.credentialChanged } : {}),
       usageAccess: options.usageAccess ?? Effect.succeed(true),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
@@ -993,19 +1000,102 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 100,
       );
       // Concurrent user refreshes share one read, and a later one joins it while it runs.
-      yield* Effect.all([refreshUsage({ fresh: true }), refreshUsage({ fresh: true })], {
+      const completed = yield* Ref.make(0);
+      const runFresh = refreshUsage({ fresh: true }).pipe(
+        Effect.tap(() => Ref.update(completed, (count) => count + 1)),
+      );
+      const concurrentRefreshes = yield* Effect.all([runFresh, runFresh], {
         concurrency: "unbounded",
-      });
+      }).pipe(Effect.forkChild);
       yield* Deferred.await(readStarted);
-      yield* refreshUsage({ fresh: true });
+      const lateJoiner = yield* runFresh.pipe(Effect.forkChild);
       yield* expectReads(2);
+      expect(yield* Ref.get(completed)).toBe(0);
       yield* Deferred.succeed(readResult, limits(100));
+      yield* Fiber.join(concurrentRefreshes);
+      yield* Fiber.join(lateJoiner);
+      expect(yield* Ref.get(completed)).toBe(3);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits(100));
       expect((yield* refreshed)?.usageLimits).toEqual(limits(100));
       // Failed turns and health checks keep the interval after the user's read.
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
       yield* expectReads(2);
     }),
+  );
+
+  it.effect(
+    "clears the refresh throttle on probeFailed and credentialChanged and leaves slack for 5-minute ticks",
+    () =>
+      Effect.gen(function* () {
+        const limits = (usedPercent: number) =>
+          ({
+            checkedAt: "2026-10-09T12:00:00.000Z",
+            windows: [
+              { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent },
+            ],
+          }) satisfies ServerProviderUsageLimits;
+        let rotated = false;
+        const reads = yield* Ref.make(0);
+        const usage = yield* Ref.make<
+          ServerProviderUsageLimits & { readonly credentialChanged?: boolean }
+        >(limits(10));
+        const harness = yield* makeHarness({
+          credentialChanged: Effect.sync(() => {
+            const changed = rotated;
+            rotated = false;
+            return changed;
+          }),
+          probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(Ref.get(usage))),
+        });
+        const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* initial)?.usageLimits).toEqual(limits(10));
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+
+        // 4-minute throttle slack lets a slightly drifted 5-minute health tick read instead of skipping.
+        yield* TestClock.adjust("4 minutes");
+        const failedReadDone = yield* Deferred.make<void>();
+        const checks = yield* Ref.make(0);
+        yield* Ref.set(
+          harness.probe,
+          Ref.updateAndGet(checks, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 2 ? Deferred.succeed(failedReadDone, undefined) : Effect.void,
+            ),
+            Effect.as(initializeResult),
+          ),
+        );
+        yield* Ref.set(usage, {
+          checkedAt: "2026-10-09T12:04:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        });
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(failedReadDone);
+        expect(yield* Ref.get(reads)).toBe(2);
+
+        // probeFailed cleared lastUsageReadAt, so an immediate throttled check retries right away.
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* Ref.set(usage, limits(40));
+        const recovered = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 40,
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* recovered)?.usageLimits).toEqual(limits(40));
+        expect(yield* Ref.get(reads)).toBe(3);
+
+        // Token rotation on disk inside the 4-minute window also bypasses the stale throttle.
+        yield* TestClock.adjust("10 seconds");
+        rotated = true;
+        yield* Ref.set(usage, limits(55));
+        const afterRotation = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 55,
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* afterRotation)?.usageLimits).toEqual(limits(55));
+        expect(yield* Ref.get(reads)).toBe(4);
+      }),
   );
 
   it.effect("reports ready and starts sessions while one shared quota read is pending", () =>

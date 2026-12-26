@@ -278,6 +278,18 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         return Orchestrator.OrchestratorV2.of({
           ...orchestrator,
           streamDomainEvents: options.domainEvents ?? Stream.never,
+          streamReactorEvents: (reactor, afterSequence) =>
+            options.domainEvents === undefined
+              ? Stream.never
+              : afterSequence === undefined
+                ? Stream.filter(
+                    options.domainEvents,
+                    (event) =>
+                      event.type !== "message.updated" &&
+                      event.type !== "node.updated" &&
+                      (reactor === "withTurnItems" || event.type !== "turn-item.updated"),
+                  )
+                : orchestrator.streamReactorEvents(reactor, afterSequence),
           getPullRequestSnapshot: (snapshotOptions) =>
             Effect.gen(function* () {
               if (options.beforePullRequestSnapshot !== undefined) {
@@ -508,14 +520,14 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           payload: thread,
         };
       };
-      const activity = (id: string, second: number): OrchestrationV2DomainEvent => {
+      const streamingDelta = (id: string, second: number): OrchestrationV2DomainEvent => {
         const occurredAt = DateTime.makeUnsafe(
           `2026-09-20T00:00:${String(second).padStart(2, "0")}Z`,
         );
         const threadId = ThreadId.make(id);
         return {
           type: "message.updated",
-          id: EventId.make(`event:activity:${id}:${second}`),
+          id: EventId.make(`event:delta:${id}:${second}`),
           threadId,
           occurredAt,
           payload: {
@@ -526,12 +538,29 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             runId: null,
             nodeId: null,
             role: "assistant",
-            text: "update",
+            text: "delta",
             attachments: [],
-            streaming: false,
+            streaming: true,
             createdAt: occurredAt,
             updatedAt: occurredAt,
           },
+        };
+      };
+      const activity = (id: string, second: number): OrchestrationV2DomainEvent => {
+        const occurredAt = DateTime.makeUnsafe(
+          `2026-09-20T00:00:${String(second).padStart(2, "0")}Z`,
+        );
+        const thread = makeThread(id);
+        return {
+          ...runCompletedEvent(thread, null, {
+            id: RunId.make(`run:${id}:${second}`),
+            status: "running",
+            completedAt: null,
+            requestedAt: occurredAt,
+            startedAt: occurredAt,
+          }),
+          id: EventId.make(`event:activity:${id}:${second}`),
+          occurredAt,
         };
       };
       const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
@@ -549,12 +578,18 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         const service = yield* ThreadPullRequestService.make;
         yield* service.start();
 
-        yield* Queue.offerAll(domainEvents, [linked("a"), linked("b"), activity("a", 1)]);
+        // Streaming message deltas are filtered out by streamReactorEvents("withTurnItems").
+        yield* Queue.offerAll(domainEvents, [
+          linked("a"),
+          linked("b"),
+          streamingDelta("a", 1),
+          activity("a", 2),
+        ]);
         yield* Queue.takeN(notified, 3);
         // Two turns on threads linked to one pull request swap its top thread on every event.
         yield* Queue.offerAll(
           domainEvents,
-          Array.from({ length: 20 }, (_, index) => activity(index % 2 ? "a" : "b", index + 2)),
+          Array.from({ length: 20 }, (_, index) => activity(index % 2 ? "a" : "b", index + 3)),
         );
         // A link change still refreshes at once, and marks the burst as processed.
         yield* Queue.offer(domainEvents, linked("c"));

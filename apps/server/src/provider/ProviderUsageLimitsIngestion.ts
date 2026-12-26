@@ -18,7 +18,7 @@ export const layer = Layer.effectDiscard(
     const lastTriggeredMs = new Map<ProviderInstanceId, number>();
 
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
+      Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
         Effect.gen(function* () {
           if (
             event.type !== "turn-item.updated" ||

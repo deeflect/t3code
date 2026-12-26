@@ -18,6 +18,9 @@ describe("ProviderUsageLimitsIngestion", () => {
       const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
         Effect.provide(ProviderRegistryMock.layer()),
       );
+      let subscribedReactor:
+        | Parameters<Orchestrator.OrchestratorV2["Service"]["streamReactorEvents"]>[0]
+        | undefined;
       yield* Layer.build(
         ProviderUsageLimitsIngestion.layer.pipe(
           Layer.provide(
@@ -28,17 +31,25 @@ describe("ProviderUsageLimitsIngestion", () => {
                   Deferred.succeed(refreshed, id === instanceId ? options : undefined),
               }),
               Layer.succeed(Orchestrator.OrchestratorV2, {
-                streamDomainEvents: Stream.make({
-                  type: "turn-item.updated",
-                  providerInstanceId: instanceId,
-                  payload: { type: "error", failure: { class: "usage_limit" } },
-                }),
+                streamReactorEvents: (
+                  reactor: Parameters<
+                    Orchestrator.OrchestratorV2["Service"]["streamReactorEvents"]
+                  >[0],
+                ) => {
+                  subscribedReactor = reactor;
+                  return Stream.make({
+                    type: "turn-item.updated",
+                    providerInstanceId: instanceId,
+                    payload: { type: "error", failure: { class: "usage_limit" } },
+                  });
+                },
               } as unknown as Orchestrator.OrchestratorV2["Service"]),
             ),
           ),
         ),
       );
       expect(yield* Deferred.await(refreshed)).toEqual({ fresh: true });
+      expect(subscribedReactor).toBe("withTurnItems");
     }),
   );
 });
