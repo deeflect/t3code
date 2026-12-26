@@ -398,10 +398,39 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       allowed && options.credentialChanged ? options.credentialChanged : Effect.succeed(false),
     ),
   );
-  let lastUsageReadAt: number | undefined;
+  let lastUsageRead: { readonly token: symbol; readonly at: number } | undefined;
   // Session starts whose account change has not yet published its cleared limits. A read that
   // fails before then would keep the previous account's windows, so reads wait for it.
   let pendingAccountClears = 0;
+  const resetUsageWithoutClear = Effect.gen(function* () {
+    lastUsageRead = undefined;
+    if (options.clearUsage) yield* options.clearUsage;
+  });
+  const resetUsage = Effect.gen(function* () {
+    lastUsageRead = undefined;
+    yield* FiberHandle.clear(usageRead);
+    if (options.clearUsage) yield* options.clearUsage;
+  });
+  const publishDeniedUsage = Effect.gen(function* () {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const denied = { checkedAt, windows: [], needsUsageAccess: true } as const;
+    const applyLimits = yield* Deferred.await(applyUsageLimits);
+    const changed = yield* SubscriptionRef.modify(metadata, (state) => {
+      if (state.draft.usageLimits?.needsUsageAccess && state.draft.auth.email === undefined) {
+        return [false, state] as const;
+      }
+      // The address is read with usage access, so it goes with it.
+      const { email: _email, ...auth } = state.draft.auth;
+      return [true, { ...state, draft: { ...state.draft, auth, usageLimits: denied } }] as const;
+    });
+    if (changed) yield* applyLimits(denied);
+  });
+  // Inside the active `usageRead` fiber, clearing `usageRead` would self-interrupt before
+  // clearing cached state and publishing `needsUsageAccess`.
+  const applyDeniedUsage = resetUsageWithoutClear.pipe(Effect.andThen(publishDeniedUsage));
+  // Publishes directly: the health check that publishes a read can hang for 90 seconds or fail.
+  // Also resets the throttle, so a new grant reads at once.
+  const denyUsage = resetUsage.pipe(Effect.andThen(publishDeniedUsage));
   const awaitUsageRead = (fiber: Fiber.Fiber<unknown, unknown>) =>
     Fiber.await(fiber).pipe(
       Effect.timeoutOption(USAGE_REFRESH_WAIT_TIMEOUT_MS),
@@ -411,7 +440,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     throttled = false,
     wait = false,
   ) {
-    if (!options.probeUsage) return;
+    const probeUsage = options.probeUsage;
+    if (!probeUsage) return;
     if (!(yield* usageAccess)) return yield* denyUsage;
     if (pendingAccountClears > 0) return;
     const running = yield* FiberHandle.get(usageRead);
@@ -420,74 +450,98 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return;
     }
     const now = yield* Clock.currentTimeMillis;
+    const previousRead = lastUsageRead;
     if (
       throttled &&
-      lastUsageReadAt !== undefined &&
-      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+      previousRead !== undefined &&
+      now - previousRead.at < USAGE_REFRESH_INTERVAL_MS
     ) {
       if (!(yield* credentialChanged)) return;
-      lastUsageReadAt = undefined;
+      if (!(yield* usageAccess)) return yield* denyUsage;
+      if (pendingAccountClears > 0) return;
+      const runningAfterCheck = yield* FiberHandle.get(usageRead);
+      if (Option.isSome(runningAfterCheck)) {
+        if (wait) yield* awaitUsageRead(runningAfterCheck.value);
+        return;
+      }
+      const afterCheckNow = yield* Clock.currentTimeMillis;
+      const latestRead = lastUsageRead;
+      if (
+        latestRead !== undefined &&
+        latestRead.token !== previousRead.token &&
+        afterCheckNow - latestRead.at < USAGE_REFRESH_INTERVAL_MS
+      ) {
+        return;
+      }
     }
-    lastUsageReadAt = now;
-    let retainThrottle = false;
     const started = yield* FiberHandle.run(
       usageRead,
-      withUsageAccess(usageAccess, options.probeUsage).pipe(
-        Effect.flatMap((result: AntigravityUsageResult) =>
-          Effect.gen(function* () {
-            if (!(yield* usageAccess) || result.needsUsageAccess) {
-              return yield* denyUsage;
-            }
-            const { cliEmail, credentialChanged: rotated, ...probed } = result;
-            if (probed.unavailable?.reason !== "probeFailed" && !rotated) {
-              retainThrottle = true;
-            } else if (lastUsageReadAt === now) {
-              lastUsageReadAt = undefined;
-            }
-            const applied = yield* SubscriptionRef.modify(metadata, (state) => {
-              if (pendingAccountClears > 0) return [false, state] as const;
-              const { draft } = state;
-              const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
-              return [
-                true,
-                {
-                  ...state,
-                  // An older health check or session must not relabel these windows.
-                  authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
-                  draft: {
-                    ...draft,
-                    auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
-                    usageLimits: cliRead
-                      ? probed
-                      : resolveUsageLimitsAfterProbe({
-                          published: draft.usageLimits,
-                          probed,
-                        }),
+      Effect.suspend(() => {
+        const readToken = Symbol();
+        let retainThrottle = false;
+        return Clock.currentTimeMillis.pipe(
+          Effect.tap((readAt) =>
+            Effect.sync(() => {
+              lastUsageRead = { token: readToken, at: readAt };
+            }),
+          ),
+          Effect.andThen(withUsageAccess(usageAccess, probeUsage)),
+          Effect.flatMap((result: AntigravityUsageResult) =>
+            Effect.gen(function* () {
+              if (!(yield* usageAccess) || result.needsUsageAccess) {
+                return yield* applyDeniedUsage;
+              }
+              const { cliEmail, credentialChanged: rotated, ...probed } = result;
+              if (probed.unavailable?.reason !== "probeFailed" && !rotated) {
+                retainThrottle = true;
+              } else if (lastUsageRead?.token === readToken) {
+                lastUsageRead = undefined;
+              }
+              const applied = yield* SubscriptionRef.modify(metadata, (state) => {
+                if (pendingAccountClears > 0) return [false, state] as const;
+                const { draft } = state;
+                const cliRead = "cliEmail" in result && draft.auth.status !== "unauthenticated";
+                return [
+                  true,
+                  {
+                    ...state,
+                    // An older health check or session must not relabel these windows.
+                    authRevision: cliRead ? state.authRevision + 1 : state.authRevision,
+                    draft: {
+                      ...draft,
+                      auth: cliRead ? { ...draft.auth, email: cliEmail } : draft.auth,
+                      usageLimits: cliRead
+                        ? probed
+                        : resolveUsageLimitsAfterProbe({
+                            published: draft.usageLimits,
+                            probed,
+                          }),
+                    },
                   },
-                },
-              ] as const;
-            });
-            if (!applied) {
-              retainThrottle = false;
-              return;
-            }
-            // Enrichment cannot change published limits; a health check publishes them.
-            yield* Deferred.await(republish).pipe(
-              Effect.flatten,
-              Effect.provideService(PublishingUsage, true),
-              Effect.ignoreCause({ log: true }),
-              Effect.forkIn(scope),
-            );
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (!retainThrottle && lastUsageReadAt === now) {
-              lastUsageReadAt = undefined;
-            }
-          }),
-        ),
-      ),
+                ] as const;
+              });
+              if (!applied) {
+                retainThrottle = false;
+                return;
+              }
+              // Enrichment cannot change published limits; a health check publishes them.
+              yield* Deferred.await(republish).pipe(
+                Effect.flatten,
+                Effect.provideService(PublishingUsage, true),
+                Effect.ignoreCause({ log: true }),
+                Effect.forkIn(scope),
+              );
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (!retainThrottle && lastUsageRead?.token === readToken) {
+                lastUsageRead = undefined;
+              }
+            }),
+          ),
+        );
+      }),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
       { onlyIfMissing: true, startImmediately: false },
     );
@@ -495,25 +549,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const active = Option.getOrElse(yield* FiberHandle.get(usageRead), () => started);
       yield* awaitUsageRead(active);
     }
-  });
-  const resetUsage = Effect.gen(function* () {
-    lastUsageReadAt = undefined;
-    yield* FiberHandle.clear(usageRead);
-    if (options.clearUsage) yield* options.clearUsage;
-  });
-  // Publishes directly: the health check that publishes a read can hang for 90 seconds or fail.
-  // Also resets the throttle, so a new grant reads at once.
-  const denyUsage = Effect.gen(function* () {
-    yield* resetUsage;
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const denied = { checkedAt, windows: [], needsUsageAccess: true } as const;
-    const changed = yield* SubscriptionRef.modify(metadata, (state) => {
-      if (state.draft.usageLimits?.needsUsageAccess) return [false, state] as const;
-      // The address is read with usage access, so it goes with it.
-      const { email: _email, ...auth } = state.draft.auth;
-      return [true, { ...state, draft: { ...state.draft, auth, usageLimits: denied } }] as const;
-    });
-    if (changed) yield* (yield* Deferred.await(applyUsageLimits))(denied);
   });
 
   const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {

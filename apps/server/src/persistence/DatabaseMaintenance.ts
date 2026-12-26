@@ -280,7 +280,8 @@ export const readTopStorageEntries: Effect.Effect<
       END AS kind,
       SUM(stat.pgsize) AS bytes
     FROM dbstat('main', 1) AS stat
-    LEFT JOIN sqlite_schema AS schema ON schema.name = stat.name
+    LEFT JOIN sqlite_schema AS schema
+      ON schema.name = stat.name AND schema.type IN ('table', 'index')
     WHERE stat.name NOT IN ('sqlite_schema', 'sqlite_master')
     GROUP BY stat.name
     HAVING SUM(stat.pgsize) > 0
@@ -297,7 +298,8 @@ export const readTopStorageEntries: Effect.Effect<
           END AS kind,
           SUM(stat.pgsize) AS bytes
         FROM dbstat AS stat
-        LEFT JOIN sqlite_schema AS schema ON schema.name = stat.name
+        LEFT JOIN sqlite_schema AS schema
+          ON schema.name = stat.name AND schema.type IN ('table', 'index')
         WHERE stat.name NOT IN ('sqlite_schema', 'sqlite_master')
         GROUP BY stat.name
         HAVING SUM(stat.pgsize) > 0

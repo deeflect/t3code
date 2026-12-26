@@ -396,7 +396,11 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
               yield* sql`INSERT INTO large_items (key, payload) VALUES (${`key-${i}-${"k".repeat(512)}`}, ${bigPayload})`;
             }
             yield* sql`INSERT INTO small_meta (label) VALUES ('tiny')`;
+            const beforeTriggerEntries = yield* DatabaseMaintenance.readTopStorageEntries;
+            // A trigger sharing a table name must not duplicate `sqlite_schema` join rows.
+            yield* sql`CREATE TRIGGER large_items AFTER INSERT ON large_items BEGIN SELECT 1; END`;
             const entries = yield* DatabaseMaintenance.readTopStorageEntries;
+            assert.deepEqual(entries, beforeTriggerEntries);
             const brokenSql = Object.assign(
               () => Effect.die(new Error("no such table: dbstat")),
               sql,

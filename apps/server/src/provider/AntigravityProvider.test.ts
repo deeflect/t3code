@@ -159,6 +159,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly credentialChanged?: Effect.Effect<boolean>;
     readonly usageAccess?: Effect.Effect<boolean>;
+    readonly clearUsage?: Effect.Effect<void>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -177,6 +178,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
       ...(options.readAccountEmail ? { readAccountEmail: options.readAccountEmail } : {}),
       ...(options.credentialChanged ? { credentialChanged: options.credentialChanged } : {}),
+      ...(options.clearUsage ? { clearUsage: options.clearUsage } : {}),
       usageAccess: options.usageAccess ?? Effect.succeed(true),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
@@ -1210,6 +1212,159 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         // Automatic refreshes keep the interval again.
         yield* refreshUsage();
         yield* TestClock.adjust(0);
+        expect(yield* Ref.get(reads)).toBe(3);
+      }),
+  );
+
+  it.effect(
+    "clears limits and account email without self-interrupting when usage access revokes mid-probe",
+    () =>
+      Effect.gen(function* () {
+        const limits = (
+          usedPercent: number,
+        ): ServerProviderUsageLimits & { readonly cliEmail?: string } => ({
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          cliEmail: "person@example.com",
+          windows: [{ id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent }],
+        });
+        let allowed = true;
+        const cleared = yield* Ref.make(0);
+        const usage = yield* Ref.make<
+          Effect.Effect<ServerProviderUsageLimits & { readonly cliEmail?: string }>
+        >(Effect.succeed(limits(25)));
+        const harness = yield* makeHarness({
+          usageAccess: Effect.sync(() => allowed),
+          clearUsage: Ref.update(cleared, (count) => count + 1),
+          readAccountEmail: Effect.succeed("person@example.com"),
+          probeUsage: Ref.get(usage).pipe(Effect.flatten),
+        });
+        const initial = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.auth.email === "person@example.com" && !!snapshot.usageLimits?.windows.length,
+        );
+        yield* harness.initialize;
+        expect(yield* initial).toMatchObject({
+          auth: { email: "person@example.com" },
+          usageLimits: { windows: [{ usedPercent: 25 }] },
+        });
+
+        // Start a background (non-waiting) quota read via checkProvider (`snapshot.refresh`).
+        yield* TestClock.adjust("5 minutes");
+        const readStarted = yield* Deferred.make<void>();
+        const readResult = yield* Deferred.make<
+          ServerProviderUsageLimits & { readonly cliEmail?: string }
+        >();
+        yield* Ref.set(
+          usage,
+          Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
+        );
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(readStarted);
+
+        // Revoke usage access while the background probe is in flight and let the probe complete.
+        const denied = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.usageLimits?.needsUsageAccess === true && snapshot.auth.email === undefined,
+        );
+        allowed = false;
+        yield* Deferred.succeed(readResult, limits(50));
+
+        const publishedDenied = yield* denied;
+        expect(publishedDenied?.usageLimits).toMatchObject({
+          windows: [],
+          needsUsageAccess: true,
+        });
+        expect(publishedDenied?.auth.email).toBeUndefined();
+
+        const current = yield* harness.provider.snapshot.getSnapshot;
+        expect(current.usageLimits).toMatchObject({
+          windows: [],
+          needsUsageAccess: true,
+        });
+        expect(current.auth.email).toBeUndefined();
+        expect(yield* Ref.get(cleared)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "does not let a losing concurrent caller during credentialChanged block probeFailed throttle cleanup",
+    () =>
+      Effect.gen(function* () {
+        const limits = (usedPercent: number) =>
+          ({
+            checkedAt: "2026-10-09T12:00:00.000Z",
+            windows: [
+              { id: "gemini-weekly", kind: "weekly", label: "Gemini · Weekly", usedPercent },
+            ],
+          }) satisfies ServerProviderUsageLimits;
+        const reads = yield* Ref.make(0);
+        const credCheck = yield* Ref.make<Effect.Effect<boolean>>(Effect.succeed(false));
+        const usage = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed(limits(10)),
+        );
+        const harness = yield* makeHarness({
+          credentialChanged: Ref.get(credCheck).pipe(Effect.flatten),
+          probeUsage: Ref.update(reads, (count) => count + 1).pipe(
+            Effect.andThen(Ref.get(usage)),
+            Effect.flatten,
+          ),
+        });
+        const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* initial)?.usageLimits).toEqual(limits(10));
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+
+        // Caller A enters throttled refresh at t = 10s and suspends inside `credentialChanged`.
+        yield* TestClock.adjust("10 seconds");
+        const credCheckEntered = yield* Deferred.make<void>();
+        const credCheckRelease = yield* Deferred.make<boolean>();
+        yield* Ref.set(
+          credCheck,
+          Deferred.succeed(credCheckEntered, undefined).pipe(
+            Effect.andThen(Deferred.await(credCheckRelease)),
+          ),
+        );
+        const callerA = yield* harness.provider.snapshot.refresh.pipe(Effect.forkChild);
+        yield* Deferred.await(credCheckEntered);
+
+        // At t = 15s, Caller B wins the `usageRead` FiberHandle with an in-flight probe.
+        yield* TestClock.adjust("5 seconds");
+        const winningProbeStarted = yield* Deferred.make<void>();
+        const winningProbeResult = yield* Deferred.make<ServerProviderUsageLimits>();
+        yield* Ref.set(
+          usage,
+          Deferred.succeed(winningProbeStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(winningProbeResult)),
+          ),
+        );
+        const callerB = yield* harness.provider.snapshot.refreshUsage!({ fresh: true }).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(winningProbeStarted);
+        expect(yield* Ref.get(reads)).toBe(2);
+
+        // Caller A finishes `credentialChanged` -> true as a losing concurrent caller.
+        yield* Deferred.succeed(credCheckRelease, true);
+        yield* Fiber.join(callerA);
+
+        // Winning Caller B fails with `probeFailed`, which must still clear the throttle.
+        yield* Deferred.succeed(winningProbeResult, {
+          checkedAt: "2026-10-09T12:00:15.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        });
+        yield* Fiber.join(callerB);
+        yield* TestClock.adjust(0);
+
+        // An immediate throttled refresh with `credentialChanged = false` retries right away.
+        yield* Ref.set(credCheck, Effect.succeed(false));
+        yield* Ref.set(usage, Effect.succeed(limits(65)));
+        const recovered = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.windows[0]?.usedPercent === 65,
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* recovered)?.usageLimits).toEqual(limits(65));
         expect(yield* Ref.get(reads)).toBe(3);
       }),
   );
