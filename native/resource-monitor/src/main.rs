@@ -16,6 +16,8 @@ const MIN_MEMORY_GUARD_CHECK_INTERVAL_MS: u64 = 250;
 #[cfg(any(target_os = "macos", test))]
 const MAX_MEMORY_GUARD_CHECK_INTERVAL_MS: u64 = 10_000;
 #[cfg(target_os = "macos")]
+const MEMORY_GUARD_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(target_os = "macos")]
 const MEMORY_GUARD_RECENT_KILL_TTL: Duration = Duration::from_secs(10);
 #[cfg(any(target_os = "macos", test))]
 const MEMORY_GUARD_START_TIME_SKEW_MICROS: i64 = 1_000_000;
@@ -281,6 +283,7 @@ mod mac_process_identities {
             visit: extern "C" fn(*mut c_void, i32, i32, i32, i64, *const c_char),
         ) -> i32;
         fn t3_process_footprint(pid: i32, footprint_out: *mut u64) -> i32;
+        fn t3_swap_usage_bytes(swap_used_out: *mut u64, total_mem_out: *mut u64) -> i32;
         fn t3_kill_verified_process(pid: i32, expected_start_micros: i64) -> i32;
         fn t3_watch_memory_pressure(
             context: *mut c_void,
@@ -355,6 +358,13 @@ mod mac_process_identities {
         let mut bytes: u64 = 0;
         let status = unsafe { t3_process_footprint(pid, &raw mut bytes) };
         (status == 0).then_some(bytes)
+    }
+
+    pub fn swap_usage() -> Option<(u64, u64)> {
+        let mut swap_used: u64 = 0;
+        let mut total_mem: u64 = 0;
+        let status = unsafe { t3_swap_usage_bytes(&raw mut swap_used, &raw mut total_mem) };
+        (status == 0 && total_mem > 0).then_some((swap_used, total_mem))
     }
 
     pub fn kill_verified(pid: u32, expected_start_micros: i64) -> bool {
@@ -626,6 +636,32 @@ fn collect_guard_descendants(
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn effective_guard_pressure_level(
+    kernel_pressure: Option<u32>,
+    swap_usage: Option<(u64, u64)>,
+) -> Option<u32> {
+    let swap_pressure = swap_usage.and_then(|(swap_used, total_mem)| {
+        if total_mem == 0 {
+            return None;
+        }
+        let swap_pct = (swap_used as f64 / total_mem as f64) * 100.0;
+        if swap_pct >= 75.0 {
+            Some(4)
+        } else if swap_pct >= 50.0 {
+            Some(2)
+        } else {
+            None
+        }
+    });
+    match (kernel_pressure, swap_pressure) {
+        (Some(k), Some(s)) => Some(k.max(s)),
+        (Some(k), None) => Some(k),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn select_memory_guard_victims(
     candidates: &[GuardCandidate],
     pressure_level: u32,
@@ -644,15 +680,22 @@ fn select_memory_guard_victims(
         && guard.critical_descendant_bytes > 0
         && total_descendant_bytes > guard.critical_descendant_bytes
     {
-        // Under CRITICAL below the hard cap, spare steady workloads when another app causes
-        // pressure; intervene only for a single >50% RAM hog or an active memory surge.
+        // Under CRITICAL below the hard cap, spare steady depth-1 workloads when another app causes
+        // pressure; intervene for a single hog, an active surge, or a deep child worker burst.
         let single_hog = candidates
             .iter()
             .any(|candidate| candidate.footprint_bytes > guard.critical_descendant_bytes);
         let surging = previous_total_bytes.is_some_and(|previous| {
             total_descendant_bytes.saturating_sub(previous) >= CRITICAL_SURGE_DELTA_BYTES
         });
-        if !single_hog && !surging {
+        let deep_worker_bytes = candidates
+            .iter()
+            .filter(|candidate| candidate.depth >= 2)
+            .fold(0u64, |acc, candidate| {
+                acc.saturating_add(candidate.footprint_bytes)
+            });
+        let deep_burst = deep_worker_bytes > guard.critical_descendant_bytes / 2;
+        if !single_hog && !surging && !deep_burst {
             return None;
         }
         guard.critical_descendant_bytes
@@ -676,10 +719,21 @@ fn select_memory_guard_victims(
             .cloned()
             .collect::<Vec<_>>();
     }
+    // Shed deep leaf/worker children (depth >= 2) before depth-1 agent hosts (codex/claude/agy),
+    // unless a depth-1 process is itself a single runaway hog exceeding the critical limit.
+    let priority_rank = |candidate: &GuardCandidate| -> u8 {
+        let is_solo_hog = guard.critical_descendant_bytes > 0
+            && candidate.footprint_bytes >= guard.critical_descendant_bytes;
+        if candidate.depth >= 2 || is_solo_hog {
+            0
+        } else {
+            1
+        }
+    };
     eligible.sort_by(|left, right| {
-        right
-            .footprint_bytes
-            .cmp(&left.footprint_bytes)
+        priority_rank(left)
+            .cmp(&priority_rank(right))
+            .then_with(|| right.footprint_bytes.cmp(&left.footprint_bytes))
             .then_with(|| right.depth.cmp(&left.depth))
             .then_with(|| right.start_time_micros.cmp(&left.start_time_micros))
             .then_with(|| right.pid.cmp(&left.pid))
@@ -846,8 +900,13 @@ impl MacGuardController {
                     next_timeout = None;
                     continue;
                 };
-                // Always re-read live kernel pressure so stale queued notifications never trigger kills.
-                match memory_pressure_level() {
+                // Always re-read live kernel pressure + swap exhaustion so swap blowups are caught
+                // even before XNU elevates kern.memorystatus_vm_pressure_level.
+                let effective = effective_guard_pressure_level(
+                    memory_pressure_level(),
+                    mac_process_identities::swap_usage(),
+                );
+                match effective {
                     Some(level) if level >= 2 => {
                         // Terminate runaway descendants before locking stdout so telemetry backpressure cannot stall kills.
                         let events = guard_state.enforce(
@@ -866,7 +925,7 @@ impl MacGuardController {
                     }
                     _ => {
                         guard_state.clear();
-                        next_timeout = None;
+                        next_timeout = Some(MEMORY_GUARD_IDLE_POLL_INTERVAL);
                     }
                 }
             }
@@ -2710,6 +2769,70 @@ mod tests {
             .collect::<Vec<_>>();
         let swarm = select_memory_guard_victims(&workers, 2, &guard, None).expect("worker swarm");
         assert!(!swarm.victims.is_empty());
+
+        // Swap exhaustion synthesizes WARN (50% RAM) and CRITICAL (75% RAM) even if kernel pressure stays 1.
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((4 * gib, 24 * gib))), Some(1));
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((12 * gib, 24 * gib))), Some(2));
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((18 * gib, 24 * gib))), Some(4));
+
+        // Child worker swarm (depth >= 2) triggers immediately on first CRITICAL tick AND sheds
+        // depth-2 workers before killing a heavier depth-1 agent host (codex).
+        let child_burst = vec![
+            GuardCandidate {
+                pid: 200,
+                ppid: 1,
+                depth: 1,
+                start_time_micros: 100,
+                name: "codex".into(),
+                footprint_bytes: 3 * gib,
+            },
+            GuardCandidate {
+                pid: 201,
+                ppid: 200,
+                depth: 2,
+                start_time_micros: 200,
+                name: "node".into(),
+                footprint_bytes: 2 * gib,
+            },
+            GuardCandidate {
+                pid: 202,
+                ppid: 200,
+                depth: 2,
+                start_time_micros: 201,
+                name: "node".into(),
+                footprint_bytes: 2 * gib,
+            },
+            GuardCandidate {
+                pid: 203,
+                ppid: 200,
+                depth: 2,
+                start_time_micros: 202,
+                name: "node".into(),
+                footprint_bytes: 2 * gib,
+            },
+            GuardCandidate {
+                pid: 204,
+                ppid: 200,
+                depth: 2,
+                start_time_micros: 203,
+                name: "node".into(),
+                footprint_bytes: 2 * gib,
+            },
+            GuardCandidate {
+                pid: 205,
+                ppid: 200,
+                depth: 2,
+                start_time_micros: 204,
+                name: "node".into(),
+                footprint_bytes: 2 * gib,
+            },
+        ];
+        let child_decision = select_memory_guard_victims(&child_burst, 4, &guard, None)
+            .expect("first-tick deep child burst decision");
+        assert!(
+            child_decision.victims.iter().all(|v| v.pid != 200),
+            "depth-1 codex host must be spared while depth-2 node workers satisfy reclaim target"
+        );
     }
 
     #[cfg(target_os = "macos")]

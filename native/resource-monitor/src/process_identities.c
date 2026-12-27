@@ -56,6 +56,23 @@ int t3_process_footprint(int pid, uint64_t *footprint_out) {
     return 0;
 }
 
+int t3_swap_usage_bytes(uint64_t *swap_used_out, uint64_t *total_mem_out) {
+    if (!swap_used_out || !total_mem_out) return -1;
+    struct xsw_usage swap_usage;
+    size_t swap_len = sizeof(swap_usage);
+    if (sysctlbyname("vm.swapusage", &swap_usage, &swap_len, NULL, 0) != 0) {
+        return -1;
+    }
+    uint64_t memsize = 0;
+    size_t mem_len = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &mem_len, NULL, 0) != 0 || memsize == 0) {
+        return -1;
+    }
+    *swap_used_out = swap_usage.xsu_used;
+    *total_mem_out = memsize;
+    return 0;
+}
+
 int t3_kill_verified_process(int pid, int64_t expected_start_micros) {
     if (pid <= 1) return -1;
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};

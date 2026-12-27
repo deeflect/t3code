@@ -198,15 +198,15 @@ describe("ResourceTelemetry", () => {
     const GiB = 1024 ** 3;
     const MiB = 1024 ** 2;
     expect(NativeTelemetryClient.macMemoryGuardConfig(24 * GiB)).toEqual({
-      maxDescendantBytes: 20 * GiB,
-      criticalDescendantBytes: 12 * GiB,
-      minVictimBytes: 512 * MiB,
+      maxDescendantBytes: Math.floor(24 * GiB * 0.6),
+      criticalDescendantBytes: Math.floor(24 * GiB * 0.4),
+      minVictimBytes: 256 * MiB,
       checkIntervalMs: 500,
     });
     expect(NativeTelemetryClient.macMemoryGuardConfig(8 * GiB)).toEqual({
-      maxDescendantBytes: 6 * GiB,
-      criticalDescendantBytes: 4 * GiB,
-      minVictimBytes: 512 * MiB,
+      maxDescendantBytes: 4 * GiB,
+      criticalDescendantBytes: Math.floor(8 * GiB * 0.4),
+      minVictimBytes: Math.floor(Math.floor(8 * GiB * 0.4) / 16),
       checkIntervalMs: 500,
     });
     expect(NativeTelemetryClient.macMemoryGuardConfig(0)).toBeUndefined();
