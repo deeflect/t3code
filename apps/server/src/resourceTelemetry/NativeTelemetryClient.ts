@@ -70,14 +70,14 @@ export function macMemoryGuardConfig(
   totalMemoryBytes: number,
 ): ResourceMonitorMemoryGuardConfig | undefined {
   if (!Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return undefined;
-  const maxDescendantBytes = Math.min(
-    Math.floor(totalMemoryBytes * 0.6),
-    Math.max(4 * GiB, Math.floor(totalMemoryBytes - 6 * GiB)),
+  const maxDescendantBytes = Math.max(
+    Math.floor(totalMemoryBytes - 4 * GiB),
+    Math.floor(totalMemoryBytes * 0.85),
   );
   if (maxDescendantBytes <= 0) return undefined;
   const criticalDescendantBytes = Math.min(
     maxDescendantBytes,
-    Math.max(512 * MiB, Math.floor(totalMemoryBytes * 0.4)),
+    Math.max(512 * MiB, Math.floor(totalMemoryBytes * 0.65)),
   );
   const minVictimBytes = Math.min(
     256 * MiB,

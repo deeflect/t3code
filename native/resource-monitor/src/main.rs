@@ -645,9 +645,9 @@ fn effective_guard_pressure_level(
             return None;
         }
         let swap_pct = (swap_used as f64 / total_mem as f64) * 100.0;
-        if swap_pct >= 75.0 {
+        if swap_pct >= 175.0 {
             Some(4)
-        } else if swap_pct >= 50.0 {
+        } else if swap_pct >= 125.0 {
             Some(2)
         } else {
             None
@@ -2770,10 +2770,11 @@ mod tests {
         let swarm = select_memory_guard_victims(&workers, 2, &guard, None).expect("worker swarm");
         assert!(!swarm.victims.is_empty());
 
-        // Swap exhaustion synthesizes WARN (50% RAM) and CRITICAL (75% RAM) even if kernel pressure stays 1.
-        assert_eq!(effective_guard_pressure_level(Some(1), Some((4 * gib, 24 * gib))), Some(1));
-        assert_eq!(effective_guard_pressure_level(Some(1), Some((12 * gib, 24 * gib))), Some(2));
-        assert_eq!(effective_guard_pressure_level(Some(1), Some((18 * gib, 24 * gib))), Some(4));
+        // Swap exhaustion synthesizes WARN (125% RAM) and CRITICAL (175% RAM) so normal heavy
+        // swap (e.g. 12-24 GiB on a 24 GiB Mac) never interrupts legitimate work.
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((18 * gib, 24 * gib))), Some(1));
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((30 * gib, 24 * gib))), Some(2));
+        assert_eq!(effective_guard_pressure_level(Some(1), Some((42 * gib, 24 * gib))), Some(4));
 
         // Child worker swarm (depth >= 2) triggers immediately on first CRITICAL tick AND sheds
         // depth-2 workers before killing a heavier depth-1 agent host (codex).
